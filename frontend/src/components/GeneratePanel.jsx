@@ -1,5 +1,5 @@
 import { useState } from "react";
-import { generate, getDueFlashcards, reviewFlashcard, uploadPdf } from "../api";
+import { addLinkSource, generate, getDueFlashcards, reviewFlashcard, uploadPdf } from "../api";
 
 const GRADE_BUTTONS = [
   { label: "Again", grade: 1 },
@@ -13,12 +13,26 @@ export default function GeneratePanel({ workspaceId }) {
   const [msg, setMsg] = useState("");
   const [due, setDue] = useState(null);
   const [flipped, setFlipped] = useState(false);
+  const [linkUrl, setLinkUrl] = useState("");
 
   async function onUpload(e) {
     const file = e.target.files[0];
     if (!file) return;
     const r = await uploadPdf(workspaceId, file);
     setMsg(r.filename ? `Ingested ${r.filename}: ${r.pages} pages, ${r.chunk_count} chunks` : (r.detail || "Upload failed"));
+  }
+
+  async function onAddLink() {
+    const url = linkUrl.trim();
+    if (!url) return;
+    setMsg("Adding link…");
+    const r = await addLinkSource(workspaceId, url);
+    if (r.filename) {
+      setMsg(`Ingested ${r.filename}: ${r.chunk_count} chunks`);
+      setLinkUrl("");
+    } else {
+      setMsg(r.detail || "Could not add that link");
+    }
   }
 
   async function run(kind) {
@@ -43,6 +57,15 @@ export default function GeneratePanel({ workspaceId }) {
     <section className="panel">
       <h2>Material</h2>
       <input type="file" accept="application/pdf" onChange={onUpload} />
+      <div className="row">
+        <input
+          type="url"
+          placeholder="Paste a web page or YouTube link"
+          value={linkUrl}
+          onChange={(e) => setLinkUrl(e.target.value)}
+        />
+        <button onClick={onAddLink}>Add from link</button>
+      </div>
       {msg && <p className="mode">{msg}</p>}
       <div className="row">
         <button onClick={() => run("summary")}>Summary</button>

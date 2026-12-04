@@ -22,6 +22,7 @@ Deployed 18 Nov 2026 - Render free backend + Vercel frontend, CORS wired, seeded
 
 - Subject workspaces (e.g. Data Structures, Databases, Cloud) to organise material
 - Upload lecture PDFs / notes into a workspace — validated (size cap, PDF magic bytes), with scanned-image pages detected and reported instead of silently producing nothing
+- Add a source from a link: paste a web page URL (readable text extracted) or a YouTube URL (its caption transcript, grouped into ~1-minute segments) and it becomes a normal citable document through the same chunk/embed pipeline. Fetching is SSRF-guarded (http/https only, private/loopback/reserved addresses rejected, redirects re-validated and bounded, timeout and size cap, rate-limited like chat); a video with no captions returns an honest error instead of invented content
 - Ask questions and get answers with citations — document name, page number, and the chunk used
 - Parent-child retrieval: small child chunks are matched for precision, the parent chunk gives the answer its context, citations still name the child's page
 - Optional HyDE search (off by default): a hypothetical answer is embedded instead of the raw question
