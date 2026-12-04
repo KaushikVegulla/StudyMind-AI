@@ -181,6 +181,17 @@ def flashcards(body: GenerateIn,
     return _store(body, "flashcards", {"flashcards": saved, "mode": mode})
 
 
+@router.get("/flashcards")
+def list_flashcards(workspace_id: str | None = None,
+                    user_id: str | None = Depends(current_user_id)):
+    repo = get_repository()
+    if workspace_id and not repo.get_workspace(workspace_id,
+                                               owner_id=user_id):
+        raise HTTPException(404, "Workspace not found")
+    cards = repo.list_flashcards(workspace_id)
+    return {"flashcards": cards, "count": len(cards)}
+
+
 @router.get("/flashcards/due")
 def due_flashcards(workspace_id: str | None = None,
                    document_id: str | None = None,
