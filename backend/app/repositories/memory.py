@@ -225,6 +225,16 @@ class MemoryRepository:
         card = self.flashcards.get(flashcard_id)
         return dict(card) if card else None
 
+    def delete_flashcard(self, flashcard_id: str,
+                         owner_id: str | None = None) -> bool:
+        card = self.flashcards.get(flashcard_id)
+        if card is None:
+            return False
+        if self.get_workspace(card["workspace_id"], owner_id) is None:
+            return False
+        del self.flashcards[flashcard_id]
+        return True
+
     def list_flashcards(self, workspace_id: str | None = None) -> list[dict]:
         cards = [dict(c) for c in self.flashcards.values()
                  if workspace_id is None or c["workspace_id"] == workspace_id]

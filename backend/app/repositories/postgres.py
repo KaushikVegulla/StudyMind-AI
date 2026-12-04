@@ -413,6 +413,21 @@ class PostgresRepository:
             row = cur.fetchone()
             return self._flashcard_row(row) if row else None
 
+    def delete_flashcard(self, flashcard_id: str,
+                         owner_id: str | None = None) -> bool:
+        with self._conn.cursor() as cur:
+            if owner_id is not None:
+                cur.execute(
+                    "select f.id from flashcards f join workspaces w "
+                    "on w.id = f.workspace_id where f.id = %s and "
+                    "(w.owner_id is null or w.owner_id = %s)",
+                    (flashcard_id, owner_id))
+                if cur.fetchone() is None:
+                    return False
+            cur.execute("delete from flashcards where id = %s",
+                        (flashcard_id,))
+            return cur.rowcount > 0
+
     def list_flashcards(self, workspace_id: str | None = None) -> list[dict]:
         sql = f"select {self._FLASHCARD_COLUMNS} from flashcards"
         params: list = []
