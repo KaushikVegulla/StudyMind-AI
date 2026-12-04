@@ -77,7 +77,7 @@ create table if not exists messages (
 create table if not exists generated_items (
   id uuid primary key default gen_random_uuid(),
   workspace_id uuid not null references workspaces(id) on delete cascade,
-  kind text not null check (kind in ('summary','flashcards','quiz','mind_map')),
+  kind text not null check (kind in ('summary','flashcards','quiz','mind_map','audio_overview')),
   content jsonb not null,
   created_at timestamptz default now()
 );
@@ -89,16 +89,17 @@ alter table generated_items
     references documents(id) on delete cascade;
 alter table generated_items add column if not exists item_count int default 5;
 
--- Mind maps (Batch 4 Runner-up 3) store under kind 'mind_map': widen
--- the kind check on installs created before it existed. The inline
+-- Later kinds — mind maps (Batch 4 Runner-up 3, kind 'mind_map') and
+-- audio-overview scripts (Runner-up 4, kind 'audio_overview') — widen
+-- the kind check on installs created before they existed. The inline
 -- check above only applies to fresh tables, so existing databases
--- need the constraint replaced — without this, inserting a mind map
--- violates generated_items_kind_check and the endpoint 500s (the
--- in-memory repository has no such constraint, which is why the
--- test suite did not catch it).
+-- need the constraint replaced — without this, inserting the new
+-- kind violates generated_items_kind_check and the endpoint 500s
+-- (the in-memory repository has no such constraint, which is why
+-- the test suite did not catch it for mind_map).
 alter table generated_items drop constraint if exists generated_items_kind_check;
 alter table generated_items add constraint generated_items_kind_check
-  check (kind in ('summary','flashcards','quiz','mind_map'));
+  check (kind in ('summary','flashcards','quiz','mind_map','audio_overview'));
 
 -- Flashcards carry SM-2 spaced-repetition state (backend services/srs.py).
 -- A new card is due immediately: due_at defaults to its creation time.

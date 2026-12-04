@@ -11,7 +11,7 @@ SCHEMA = (Path(__file__).resolve().parents[2] / "supabase" / "schema.sql"
           ).read_text(encoding="utf-8")
 
 # Kinds the backend stores via save_generated / reads back.
-CODE_KINDS = {"summary", "flashcards", "quiz", "mind_map"}
+CODE_KINDS = {"summary", "flashcards", "quiz", "mind_map", "audio_overview"}
 
 
 def _check_lists(sql: str) -> list[set[str]]:

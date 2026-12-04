@@ -1,5 +1,5 @@
-import { useState } from "react";
-import { addLinkSource, exportFlashcards, exportStudyPack, generate, getDueFlashcards, reviewFlashcard, uploadPdf } from "../api";
+import { useEffect, useState } from "react";
+import { addLinkSource, exportAudioOverview, exportFlashcards, exportStudyPack, generate, getDueFlashcards, reviewFlashcard, uploadPdf } from "../api";
 
 const GRADE_BUTTONS = [
   { label: "Again", grade: 1 },
@@ -32,6 +32,15 @@ export default function GeneratePanel({ workspaceId }) {
   const [flipped, setFlipped] = useState(false);
   const [linkUrl, setLinkUrl] = useState("");
   const [mindMap, setMindMap] = useState(null);
+  const [audio, setAudio] = useState(null);
+  const [listening, setListening] = useState(false);
+  const [paused, setPaused] = useState(false);
+
+  // Never leave the browser voice narrating a workspace the user
+  // has navigated away from (or a panel that has unmounted).
+  useEffect(() => {
+    return () => window.speechSynthesis?.cancel();
+  }, [workspaceId]);
 
   async function onUpload(e) {
     const file = e.target.files[0];
@@ -80,6 +89,62 @@ export default function GeneratePanel({ workspaceId }) {
     }
   }
 
+  async function runAudioOverview() {
+    stopListening();
+    const r = await generate("audio-overview", workspaceId);
+    if (r.script) {
+      setAudio(r);
+      setOut("");
+      setMsg("");
+    } else {
+      setAudio(null);
+      setMsg(r.detail || "Could not build an audio overview");
+    }
+  }
+
+  // Browser-voice playback: the built-in speechSynthesis voice —
+  // no quota, works offline, but it is the device voice, not the
+  // AI voice (that one is the .wav download).
+  function listen() {
+    if (!audio?.script || !window.speechSynthesis) {
+      setMsg("This browser has no built-in voice — use the AI-voice download instead");
+      return;
+    }
+    window.speechSynthesis.cancel();
+    const utterance = new SpeechSynthesisUtterance(audio.script);
+    utterance.onend = () => { setListening(false); setPaused(false); };
+    utterance.onerror = () => { setListening(false); setPaused(false); };
+    window.speechSynthesis.speak(utterance);
+    setListening(true);
+    setPaused(false);
+  }
+
+  function togglePause() {
+    if (!window.speechSynthesis) return;
+    if (paused) {
+      window.speechSynthesis.resume();
+      setPaused(false);
+    } else {
+      window.speechSynthesis.pause();
+      setPaused(true);
+    }
+  }
+
+  function stopListening() {
+    window.speechSynthesis?.cancel();
+    setListening(false);
+    setPaused(false);
+  }
+
+  async function onDownloadAudio() {
+    try {
+      await exportAudioOverview(workspaceId);
+      setMsg("");
+    } catch (e) {
+      setMsg(e.message);
+    }
+  }
+
   async function startReview() {
     const r = await getDueFlashcards(workspaceId);
     setDue(r.flashcards || []);
@@ -112,6 +177,7 @@ export default function GeneratePanel({ workspaceId }) {
         <button onClick={() => run("flashcards")}>Flashcards</button>
         <button onClick={() => run("quiz")}>Quiz</button>
         <button onClick={runMindMap}>Mind map</button>
+        <button onClick={runAudioOverview}>Audio overview</button>
         <button onClick={startReview}>Review due</button>
       </div>
       <div className="row">
@@ -138,6 +204,40 @@ export default function GeneratePanel({ workspaceId }) {
           <ul className="mindmap-tree">
             <MindMapNode node={mindMap.mind_map} depth={0} />
           </ul>
+        </div>
+      )}
+      {audio && (
+        <div className="audio-overview">
+          {audio.mode === "extractive_scaffold" ? (
+            <p className="mode">
+              Extractive scaffold — this narration script is cleaned-up text
+              from your material (the stored summary), not written by the AI
+              model.
+            </p>
+          ) : (
+            <p className="mode">
+              Narration script from your material
+              {audio.sources?.length
+                ? ` (pages ${audio.sources.join(", ")})`
+                : ""}
+              {audio.cached ? " · cached" : ""}
+            </p>
+          )}
+          <div className="row">
+            {!listening ? (
+              <button onClick={listen}>Listen (browser voice)</button>
+            ) : (
+              <>
+                <button onClick={togglePause}>{paused ? "Resume" : "Pause"}</button>
+                <button onClick={stopListening}>Stop</button>
+              </>
+            )}
+            <button onClick={onDownloadAudio}>Download AI-voice audio (.wav)</button>
+          </div>
+          <details>
+            <summary>Narration script</summary>
+            <p>{audio.script}</p>
+          </details>
         </div>
       )}
       {due && (

@@ -98,6 +98,12 @@ export function exportStudyPack(workspaceId) {
     "studymind-study-pack.md");
 }
 
+export function exportAudioOverview(workspaceId) {
+  return downloadExport(
+    `/api/export/audio-overview?workspace_id=${workspaceId}`,
+    "studymind-audio-overview.wav");
+}
+
 export async function addLinkSource(workspaceId, url) {
   const r = await fetch(`${API}/api/documents/from-link`, {
     method: "POST",
