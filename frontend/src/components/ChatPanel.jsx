@@ -1,48 +1,130 @@
-import { useState } from "react";
-import { askQuestion } from "../api";
+import { useRef, useState } from "react";
+import { askQuestion, generate } from "../api";
 import CitationCard from "./CitationCard";
+import SubjectChips from "./SubjectChips";
 
-export default function ChatPanel({ workspaceId }) {
+// Suggested prompts are generic templates filled with the subject
+// name only — they never claim to know what is inside the notes.
+const PROMPT_TEMPLATES = [
+  (name) => `What are the most important concepts in ${name}?`,
+  (name) => `Explain a difficult topic in ${name} with an example`,
+  (name) => `Summarise my ${name} notes`,
+];
+
+export default function ChatPanel({
+  workspaceId, workspaceName, workspaces, active, onSelect,
+  onDataChanged, scrollRef,
+}) {
   const [question, setQuestion] = useState("");
   const [style, setStyle] = useState("standard");
   const [hyde, setHyde] = useState(false);
   const [result, setResult] = useState(null);
   const [busy, setBusy] = useState(false);
+  const [note, setNote] = useState("");
+  const inputRef = useRef(null);
 
   async function submit(e) {
     e.preventDefault();
     if (!question.trim()) return;
     setBusy(true);
+    setNote("");
     try { setResult(await askQuestion(question, workspaceId, style, hyde)); }
     finally { setBusy(false); }
   }
 
+  function usePrompt(text) {
+    setQuestion(text);
+    inputRef.current?.focus();
+  }
+
+  // Follow-up action under an answer: generate a flashcard deck
+  // from the workspace material. The cards are saved server-side
+  // and studied under Material → Review due.
+  async function makeFlashcards() {
+    setNote("Generating flashcards…");
+    try {
+      const r = await generate("flashcards", workspaceId);
+      if (r.detail) {
+        setNote(r.detail);
+      } else {
+        setNote("Flashcards saved — find them under Material → Review due.");
+        onDataChanged?.();
+      }
+    } catch {
+      setNote("Could not generate flashcards — the backend could not be reached.");
+    }
+  }
+
+  const prompts = PROMPT_TEMPLATES.map((fn) => fn(workspaceName));
+
   return (
-    <section className="panel">
-      <h2>Ask your notes</h2>
-      <form onSubmit={submit}>
-        <input value={question} onChange={(e) => setQuestion(e.target.value)}
-               placeholder="e.g. What is a B-tree and when is it used?" />
-        <select value={style} onChange={(e) => setStyle(e.target.value)}
-                title="Answer style">
-          <option value="concise">Concise</option>
-          <option value="standard">Standard</option>
-          <option value="exam">Exam</option>
-          <option value="socratic">Socratic tutor</option>
-        </select>
-        <label title="HyDE: embed a hypothetical answer instead of the raw question for vector search">
-          <input type="checkbox" checked={hyde}
-                 onChange={(e) => setHyde(e.target.checked)} /> HyDE
-        </label>
-        <button disabled={busy}>{busy ? "Searching..." : "Ask"}</button>
-      </form>
-      {result && (
-        <div className="answer">
-          <p>{result.answer}</p>
-          {result.mode && <p className="mode">mode: {result.mode}</p>}
-          {result.citations?.map((c, i) => <CitationCard key={i} citation={c} />)}
+    <div className="ask">
+      <div className="ask-scroll" ref={scrollRef}>
+        <div className="pane-inner">
+          <SubjectChips workspaces={workspaces} active={active} onSelect={onSelect} />
+          <p className="cap-note">
+            I answer from <b>your {workspaceName} materials</b> and cite
+            the page. If it isn't in your notes, I'll say so.
+          </p>
+          <div className="prompt-row">
+            {prompts.map((p) => (
+              <button key={p} type="button" className="prompt" onClick={() => usePrompt(p)}>
+                {p}
+              </button>
+            ))}
+          </div>
+          {result && (
+            <div className="answer">
+              <p className="answer-text">{result.answer}</p>
+              {result.mode && <p className="mode">mode: {result.mode}</p>}
+              {result.citations?.map((c, i) => <CitationCard key={i} citation={c} />)}
+              <div className="followups">
+                <button type="button" onClick={makeFlashcards}>Make flashcards</button>
+              </div>
+              {note && <p className="mode">{note}</p>}
+            </div>
+          )}
         </div>
-      )}
-    </section>
+      </div>
+      <form className="composer" onSubmit={submit}>
+        <div className="composer-row">
+          <input
+            ref={inputRef}
+            value={question}
+            onChange={(e) => setQuestion(e.target.value)}
+            placeholder="Ask your notes…"
+            aria-label="Ask your notes"
+          />
+          <button type="submit" className="askbtn" disabled={busy}>
+            {busy ? "Searching…" : "Ask"}
+          </button>
+        </div>
+        <div className="composer-opts">
+          <label>
+            Style
+            <select
+              value={style}
+              onChange={(e) => setStyle(e.target.value)}
+              title="Answer style"
+            >
+              <option value="concise">Concise</option>
+              <option value="standard">Standard</option>
+              <option value="exam">Exam</option>
+              <option value="socratic">Socratic tutor</option>
+            </select>
+          </label>
+          <span aria-hidden="true">·</span>
+          <label title="HyDE: embed a hypothetical answer instead of the raw question for vector search">
+            <input
+              type="checkbox"
+              checked={hyde}
+              onChange={(e) => setHyde(e.target.checked)}
+            /> HyDE
+          </label>
+          <span aria-hidden="true">·</span>
+          <span>Options stay quiet — the action stays loud</span>
+        </div>
+      </form>
+    </div>
   );
 }

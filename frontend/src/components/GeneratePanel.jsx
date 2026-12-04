@@ -1,5 +1,6 @@
-import { useEffect, useState } from "react";
-import { addLinkSource, exportAudioOverview, exportFlashcards, exportStudyPack, generate, getDueFlashcards, reviewFlashcard, uploadPdf } from "../api";
+import { useCallback, useEffect, useState } from "react";
+import { addLinkSource, deleteDocument, exportAudioOverview, exportFlashcards, exportStudyPack, generate, getDocuments, getDueFlashcards, reviewFlashcard, uploadPdf } from "../api";
+import SubjectChips from "./SubjectChips";
 
 const GRADE_BUTTONS = [
   { label: "Again", grade: 1 },
@@ -7,6 +8,19 @@ const GRADE_BUTTONS = [
   { label: "Good", grade: 4 },
   { label: "Easy", grade: 5 },
 ];
+
+const ACCEPT = "application/pdf,image/jpeg,image/png,application/vnd.openxmlformats-officedocument.wordprocessingml.document,application/vnd.openxmlformats-officedocument.presentationml.presentation,text/plain,text/markdown,.docx,.pptx,.txt,.md";
+
+function docBadge(doc) {
+  const name = (doc.filename || "").toLowerCase();
+  if (name.includes("http")) return "WEB";
+  const ext = name.split(".").pop();
+  if (["pdf", "docx", "pptx", "txt", "md", "jpg", "png"].includes(ext)) {
+    return ext.toUpperCase();
+  }
+  if (ext === "jpeg") return "JPG";
+  return "FILE";
+}
 
 function MindMapNode({ node, depth }) {
   const kids = node.children || [];
@@ -25,7 +39,9 @@ function MindMapNode({ node, depth }) {
   );
 }
 
-export default function GeneratePanel({ workspaceId }) {
+export default function GeneratePanel({
+  workspaceId, workspaces, active, onSelect, onDataChanged,
+}) {
   const [out, setOut] = useState("");
   const [msg, setMsg] = useState("");
   const [due, setDue] = useState(null);
@@ -35,6 +51,9 @@ export default function GeneratePanel({ workspaceId }) {
   const [audio, setAudio] = useState(null);
   const [listening, setListening] = useState(false);
   const [paused, setPaused] = useState(false);
+  const [docs, setDocs] = useState(null);
+  const [docsError, setDocsError] = useState(false);
+  const [dragOver, setDragOver] = useState(false);
 
   // Never leave the browser voice narrating a workspace the user
   // has navigated away from (or a panel that has unmounted).
@@ -42,11 +61,30 @@ export default function GeneratePanel({ workspaceId }) {
     return () => window.speechSynthesis?.cancel();
   }, [workspaceId]);
 
-  async function onUpload(e) {
-    const file = e.target.files[0];
+  const loadDocs = useCallback(() => {
+    if (!workspaceId) return;
+    getDocuments(workspaceId)
+      .then((d) => { setDocs(Array.isArray(d) ? d : []); setDocsError(false); })
+      .catch(() => { setDocs([]); setDocsError(true); });
+  }, [workspaceId]);
+
+  useEffect(() => { setDocs(null); loadDocs(); }, [loadDocs]);
+
+  async function uploadFile(file) {
     if (!file) return;
     const r = await uploadPdf(workspaceId, file);
     setMsg(r.filename ? `Ingested ${r.filename}: ${r.pages} pages, ${r.chunk_count} chunks${r.warning ? ` — ${r.warning}` : ""}` : (r.detail || "Upload failed"));
+    if (r.filename) { loadDocs(); onDataChanged?.(); }
+  }
+
+  function onUpload(e) {
+    uploadFile(e.target.files[0]);
+  }
+
+  function onDrop(e) {
+    e.preventDefault();
+    setDragOver(false);
+    uploadFile(e.dataTransfer.files?.[0]);
   }
 
   async function onAddLink() {
@@ -57,14 +95,31 @@ export default function GeneratePanel({ workspaceId }) {
     if (r.filename) {
       setMsg(`Ingested ${r.filename}: ${r.chunk_count} chunks`);
       setLinkUrl("");
+      loadDocs();
+      onDataChanged?.();
     } else {
       setMsg(r.detail || "Could not add that link");
+    }
+  }
+
+  async function onDeleteDoc(doc) {
+    if (!window.confirm(
+      `Delete "${doc.filename}"? Its chunks and anything generated from it will be removed.`)) {
+      return;
+    }
+    try {
+      await deleteDocument(doc.id);
+      loadDocs();
+      onDataChanged?.();
+    } catch (e) {
+      setMsg(e.message);
     }
   }
 
   async function run(kind) {
     const r = await generate(kind, workspaceId);
     setOut(JSON.stringify(r, null, 2));
+    if (kind === "flashcards" && !r.detail) onDataChanged?.();
   }
 
   async function runMindMap() {
@@ -156,34 +211,99 @@ export default function GeneratePanel({ workspaceId }) {
     await reviewFlashcard(card.id, gradeValue);
     setDue(due.slice(1));
     setFlipped(false);
+    onDataChanged?.();
   }
 
+  const ACTIONS = [
+    { label: "Summary", sub: "condense your material", onClick: () => run("summary") },
+    { label: "Flashcards", sub: "spaced review deck", onClick: () => run("flashcards") },
+    { label: "Quiz", sub: "test yourself", onClick: () => run("quiz") },
+    { label: "Mind map", sub: "visual overview", onClick: runMindMap },
+    { label: "Audio overview", sub: "listen & revise", onClick: runAudioOverview },
+    { label: "Review due", sub: "what's due now", onClick: startReview },
+  ];
+
   return (
-    <section className="panel">
-      <h2>Material</h2>
-      <input type="file" accept="application/pdf,image/jpeg,image/png,application/vnd.openxmlformats-officedocument.wordprocessingml.document,application/vnd.openxmlformats-officedocument.presentationml.presentation,text/plain,text/markdown,.docx,.pptx,.txt,.md" onChange={onUpload} />
-      <div className="row">
+    <div className="material">
+      <SubjectChips workspaces={workspaces} active={active} onSelect={onSelect} />
+
+      <div
+        className={`dropzone${dragOver ? " over" : ""}`}
+        onDragOver={(e) => { e.preventDefault(); setDragOver(true); }}
+        onDragLeave={() => setDragOver(false)}
+        onDrop={onDrop}
+      >
+        <div className="big">Drop your PDF / notes here</div>
+        <p>PDF, Word, PowerPoint, text, Markdown — or a photo of handwritten notes (read with OCR).</p>
+        <label className="browse-btn">
+          Browse files
+          <input type="file" accept={ACCEPT} onChange={onUpload} hidden />
+        </label>
+      </div>
+
+      <div className="linkrow">
         <input
           type="url"
           placeholder="Paste a web page or YouTube link"
+          aria-label="Paste a web page or YouTube link"
           value={linkUrl}
           onChange={(e) => setLinkUrl(e.target.value)}
         />
-        <button onClick={onAddLink}>Add from link</button>
+        <button type="button" onClick={onAddLink}>Add</button>
       </div>
+
       {msg && <p className="mode">{msg}</p>}
-      <div className="row">
-        <button onClick={() => run("summary")}>Summary</button>
-        <button onClick={() => run("flashcards")}>Flashcards</button>
-        <button onClick={() => run("quiz")}>Quiz</button>
-        <button onClick={runMindMap}>Mind map</button>
-        <button onClick={runAudioOverview}>Audio overview</button>
-        <button onClick={startReview}>Review due</button>
-      </div>
-      <div className="row">
-        <button onClick={() => onExport("flashcards")}>Export for Anki</button>
-        <button onClick={() => onExport("study-pack")}>Export study pack (.md)</button>
-      </div>
+
+      <h2 className="sec-label">Your material</h2>
+      {docs === null && <p className="mode">Loading…</p>}
+      {docsError && (
+        <p className="mode">Could not load your documents — the backend could not be reached.</p>
+      )}
+      {docs && docs.length === 0 && !docsError && (
+        <p className="cap-note">No material yet — add your first file or link above.</p>
+      )}
+      {docs && docs.map((doc) => (
+        <div className="mat-item" key={doc.id}>
+          <div className="thumb" aria-hidden="true">{docBadge(doc)}</div>
+          <div className="mat-meta">
+            <b>{doc.filename}</b>
+            <span>
+              {doc.pages} page{doc.pages === 1 ? "" : "s"} · {doc.chunk_count} chunk{doc.chunk_count === 1 ? "" : "s"}
+              {doc.pages_needing_ocr
+                ? ` · ${doc.pages_needing_ocr} page${doc.pages_needing_ocr === 1 ? "" : "s"} awaiting OCR`
+                : ""}
+            </span>
+          </div>
+          <button
+            type="button"
+            className="doc-delete"
+            aria-label={`Delete ${doc.filename}`}
+            onClick={() => onDeleteDoc(doc)}
+          >
+            Delete
+          </button>
+        </div>
+      ))}
+
+      <h2 className="sec-label">Generate</h2>
+      {ACTIONS.map((a) => (
+        <button key={a.label} type="button" className="action-row" onClick={a.onClick}>
+          {a.label} <small>· {a.sub}</small>
+          <span className="arr" aria-hidden="true">›</span>
+        </button>
+      ))}
+      <p className="cap-note exports-line">
+        Exports —{" "}
+        <button type="button" className="text-link" onClick={() => onExport("flashcards")}>
+          Export for Anki
+        </button>{" "}
+        ·{" "}
+        <button type="button" className="text-link" onClick={() => onExport("study-pack")}>
+          Export study pack (.md)
+        </button>{" "}
+        — as plain links, not primary buttons. Generated items are saved, so they survive leaving the chat.
+      </p>
+
       {out && <pre className="output">{out}</pre>}
       {mindMap && (
         <div className="mindmap">
@@ -225,14 +345,14 @@ export default function GeneratePanel({ workspaceId }) {
           )}
           <div className="row">
             {!listening ? (
-              <button onClick={listen}>Listen (browser voice)</button>
+              <button type="button" onClick={listen}>Listen (browser voice)</button>
             ) : (
               <>
-                <button onClick={togglePause}>{paused ? "Resume" : "Pause"}</button>
-                <button onClick={stopListening}>Stop</button>
+                <button type="button" onClick={togglePause}>{paused ? "Resume" : "Pause"}</button>
+                <button type="button" onClick={stopListening}>Stop</button>
               </>
             )}
-            <button onClick={onDownloadAudio}>Download AI-voice audio (.wav)</button>
+            <button type="button" onClick={onDownloadAudio}>Download AI-voice audio (.wav)</button>
           </div>
           <details>
             <summary>Narration script</summary>
@@ -254,7 +374,7 @@ export default function GeneratePanel({ workspaceId }) {
               {flipped && (
                 <div className="row">
                   {GRADE_BUTTONS.map((b) => (
-                    <button key={b.label} onClick={() => grade(b.grade)}>{b.label}</button>
+                    <button type="button" key={b.label} onClick={() => grade(b.grade)}>{b.label}</button>
                   ))}
                 </div>
               )}
@@ -262,6 +382,6 @@ export default function GeneratePanel({ workspaceId }) {
           )}
         </div>
       )}
-    </section>
+    </div>
   );
 }

@@ -1,5 +1,5 @@
 import { useCallback, useEffect, useState } from "react";
-import { getAnalytics } from "../api";
+import { getAnalytics, updateWorkspace } from "../api";
 
 // Progress overview for the active workspace (Batch 4, Gap 3).
 // Every number comes from GET /api/analytics/overview — stored data
@@ -20,22 +20,94 @@ function formatExamDate(value) {
   return `${d} ${MONTHS[m - 1]} ${y}`;
 }
 
-function ExamLine({ exam }) {
-  if (!exam) return null;
-  if (exam.status === "passed") {
-    return <p className="mode">Exam date has passed ({formatExamDate(exam.date)}).</p>;
-  }
-  const when = exam.days_left === 0
-    ? "today"
-    : `${exam.days_left} day${exam.days_left === 1 ? "" : "s"} left`;
+// Weekday letter for a stored "YYYY-MM-DD" day. The weekday is
+// computed in UTC from the split parts, so it names the same
+// calendar day the backend counted, in every timezone.
+const WEEKDAYS = ["S", "M", "T", "W", "T", "F", "S"];
+function weekdayLetter(value) {
+  const [y, m, d] = String(value).split("-").map(Number);
+  if (!y || !m || !d) return "";
+  return WEEKDAYS[new Date(Date.UTC(y, m - 1, d)).getUTCDay()];
+}
+
+// Exam-date control for the active workspace (Batch 4, Runner-up 5;
+// moved from the old sidebar into the Progress tab by the redesign).
+// The date travels as the plain "YYYY-MM-DD" string the backend
+// stores — the <input type="date"> value already has exactly that
+// shape, and it is never routed through a Date object, so the day
+// the user picked is the day that is saved, in every timezone.
+function ExamDateControl({ workspace, onUpdated }) {
+  const [value, setValue] = useState(workspace?.exam_date || "");
+  const [failed, setFailed] = useState(false);
+
+  useEffect(() => { setValue(workspace?.exam_date || ""); setFailed(false); },
+            [workspace?.id, workspace?.exam_date]);
+
+  if (!workspace) return null;
+
+  const save = (examDate) => {
+    updateWorkspace(workspace.id, { exam_date: examDate })
+      .then((ws) => { setFailed(false); onUpdated?.(ws); })
+      .catch(() => setFailed(true));
+  };
+
   return (
-    <p className="mode">
-      Exam on {formatExamDate(exam.date)} — {when} · {exam.due_now} card{exam.due_now === 1 ? "" : "s"} due
-    </p>
+    <div className="exam-date">
+      <h2 className="sec-label">Exam date</h2>
+      <div className="row">
+        <input
+          type="date"
+          aria-label={`Exam date for ${workspace.name}`}
+          value={value}
+          onChange={(e) => { setValue(e.target.value); if (e.target.value) save(e.target.value); }}
+        />
+        {workspace.exam_date && (
+          <button type="button" onClick={() => { setValue(""); save(null); }}>Clear</button>
+        )}
+      </div>
+      {failed && <p className="mode">Could not save the exam date — the backend could not be reached.</p>}
+    </div>
   );
 }
 
-export default function ProgressPanel({ workspaceId, refreshKey = 0 }) {
+// The countdown is this tab's header (design spec: the dashboard
+// demoted into the Progress tab, not a hero taxing every screen).
+function CountdownHeader({ exam, workspaceName }) {
+  if (!exam) {
+    return (
+      <div className="countdown">
+        <p className="countdown-text">
+          No exam date set for {workspaceName} yet. Set it below and
+          the countdown will live here.
+        </p>
+      </div>
+    );
+  }
+  if (exam.status === "passed") {
+    return (
+      <div className="countdown">
+        <p className="countdown-text">
+          Your {workspaceName} exam on {formatExamDate(exam.date)} has passed.
+        </p>
+      </div>
+    );
+  }
+  return (
+    <div className="countdown">
+      <div className="days">
+        {exam.days_left === 0 ? "Today" : `${exam.days_left} days`}
+      </div>
+      <p>
+        until your {workspaceName} exam on {formatExamDate(exam.date)} ·{" "}
+        {exam.due_now} card{exam.due_now === 1 ? "" : "s"} due now
+      </p>
+    </div>
+  );
+}
+
+export default function ProgressPanel({
+  workspaceId, workspace, onWorkspaceUpdated, refreshKey = 0,
+}) {
   const [data, setData] = useState(null);
   const [failed, setFailed] = useState(false);
 
@@ -50,61 +122,65 @@ export default function ProgressPanel({ workspaceId, refreshKey = 0 }) {
 
   if (failed) {
     return (
-      <section className="panel">
-        <h2>Progress</h2>
+      <div className="progress">
         <p className="mode">Progress is unavailable right now — the backend could not be reached.</p>
-      </section>
+      </div>
     );
   }
   if (!data) {
     return (
-      <section className="panel">
-        <h2>Progress</h2>
+      <div className="progress">
         <p className="mode">Loading…</p>
-      </section>
+      </div>
     );
   }
 
-  const days = data.activity?.days || [];
-  const max = Math.max(1, ...days.map((d) => d.cards_reviewed));
+  const week = (data.activity?.days || []).slice(-7);
+  const max = Math.max(1, ...week.map((d) => d.cards_reviewed));
   const stats = [
-    { label: "Documents", value: data.totals.documents },
-    { label: "Chunks", value: data.totals.chunks },
-    { label: "Flashcards", value: data.flashcards.total },
     { label: "Due now", value: data.flashcards.due_now },
     { label: "Reviewed", value: data.flashcards.reviewed },
     { label: "Day streak", value: data.streak_days },
+    { label: "Documents", value: data.totals.documents },
+    { label: "Chunks", value: data.totals.chunks },
+    { label: "Flashcards", value: data.flashcards.total },
   ];
 
   return (
-    <section className="panel">
-      <h2>Progress</h2>
+    <div className="progress">
+      <CountdownHeader exam={data.exam} workspaceName={workspace?.name || "this subject"} />
       <div className="stats">
         {stats.map((s) => (
           <div className="stat" key={s.label}>
-            <b>{s.value}</b>
-            <span className="mode">{s.label}</span>
+            <div className="n">{s.value}</div>
+            <div className="l">{s.label}</div>
           </div>
         ))}
       </div>
-      <div className="bars" aria-label="Cards reviewed per day, last 14 days">
-        {days.map((d) => (
-          <div
-            key={d.date}
-            className="bar"
-            style={{ height: `${Math.max(4, (d.cards_reviewed / max) * 44)}px` }}
-            title={`${d.date}: ${d.cards_reviewed} card${d.cards_reviewed === 1 ? "" : "s"} reviewed`}
-          />
-        ))}
+      <div className="chart">
+        <p className="sec-label">Reviews this week</p>
+        <div className="bars" aria-label="Cards reviewed per day, last 7 days">
+          {week.map((d) => (
+            <div
+              key={d.date}
+              className={`bar${d.cards_reviewed === 0 ? " dim" : ""}`}
+              style={{ height: `${Math.max(4, (d.cards_reviewed / max) * 100)}%` }}
+              title={`${d.date}: ${d.cards_reviewed} card${d.cards_reviewed === 1 ? "" : "s"} reviewed`}
+            />
+          ))}
+        </div>
+        <div className="barlabels" aria-hidden="true">
+          {week.map((d) => <span key={d.date}>{weekdayLetter(d.date)}</span>)}
+        </div>
       </div>
-      <ExamLine exam={data.exam} />
       <p className="mode">
-        Latest-review activity, last 14 days ({data.activity.timezone}). {data.activity.basis}
+        Latest-review activity, last 7 days shown of the last 14 ({data.activity.timezone}). {data.activity.basis}
       </p>
       {data.quiz && !data.quiz.tracked && <p className="mode">{data.quiz.note}</p>}
+      <ExamDateControl workspace={workspace} onUpdated={onWorkspaceUpdated} />
       <div className="row">
-        <button onClick={load}>Refresh</button>
+        <button type="button" onClick={load}>Refresh</button>
       </div>
-    </section>
+    </div>
   );
 }
