@@ -19,7 +19,7 @@ export default function GeneratePanel({ workspaceId }) {
     const file = e.target.files[0];
     if (!file) return;
     const r = await uploadPdf(workspaceId, file);
-    setMsg(r.filename ? `Ingested ${r.filename}: ${r.pages} pages, ${r.chunk_count} chunks` : (r.detail || "Upload failed"));
+    setMsg(r.filename ? `Ingested ${r.filename}: ${r.pages} pages, ${r.chunk_count} chunks${r.warning ? ` — ${r.warning}` : ""}` : (r.detail || "Upload failed"));
   }
 
   async function onAddLink() {
@@ -56,7 +56,7 @@ export default function GeneratePanel({ workspaceId }) {
   return (
     <section className="panel">
       <h2>Material</h2>
-      <input type="file" accept="application/pdf" onChange={onUpload} />
+      <input type="file" accept="application/pdf,image/jpeg,image/png" onChange={onUpload} />
       <div className="row">
         <input
           type="url"

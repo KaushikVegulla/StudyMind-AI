@@ -31,6 +31,7 @@ Sleeping and the clock are module-level indirections (``_sleep``,
 """
 from __future__ import annotations
 
+import base64
 import os
 import random
 import ssl
@@ -248,6 +249,116 @@ def _call_groq(prompt: str) -> str | None:
 
 
 _CALLERS = {"gemini": _call_gemini, "groq": _call_groq}
+
+
+# -- vision (image input, used by services/ocr.py) ------------------------------
+#
+# Gemini's flash models are multimodal: the same generateContent call
+# takes an ``inline_data`` image part next to the text prompt. Groq is
+# only used for vision when its configured model is actually a vision
+# model — the text default (llama-3.3-70b-versatile) cannot see images,
+# and pretending otherwise would silently produce invented text.
+
+_GROQ_VISION_MODEL_HINTS = ("vision", "llama-4")
+
+
+def _groq_model_is_vision() -> bool:
+    model = (os.getenv("GROQ_MODEL") or "llama-3.3-70b-versatile").lower()
+    return any(hint in model for hint in _GROQ_VISION_MODEL_HINTS)
+
+
+def vision_provider_available() -> bool:
+    """True when at least one provider in the chain can accept images:
+    Gemini (always multimodal), or Groq with a vision model configured."""
+    for provider in provider_chain():
+        if provider == "gemini":
+            return True
+        if provider == "groq" and _groq_model_is_vision():
+            return True
+    return False
+
+
+def _call_gemini_vision(prompt: str, image_bytes: bytes,
+                        mime_type: str) -> str | None:
+    image_part = {"inline_data": {
+        "mime_type": mime_type,
+        "data": base64.b64encode(image_bytes).decode("ascii")}}
+    last_exc: Exception | None = None
+    for model in _gemini_models():
+        url = (f"https://generativelanguage.googleapis.com/v1beta/models/"
+               f"{model}:generateContent")
+        try:
+            resp = _post(
+                url,
+                headers={"x-goog-api-key": os.environ["GEMINI_API_KEY"]},
+                payload={
+                    "contents": [{"parts": [{"text": prompt}, image_part]}],
+                    "generationConfig": {"temperature": 0.1},
+                },
+                timeout=60.0,  # images are slower than text-only calls
+            )
+            resp.raise_for_status()
+        except Exception as exc:  # 404 retired model / 503 demand / network
+            last_exc = exc
+            continue
+        data = resp.json()
+        parts = data["candidates"][0]["content"]["parts"]
+        return "".join(p.get("text", "") for p in parts).strip() or None
+    if last_exc:
+        raise last_exc
+    return None
+
+
+def _call_groq_vision(prompt: str, image_bytes: bytes,
+                      mime_type: str) -> str | None:
+    if not _groq_model_is_vision():
+        return None  # configured Groq model cannot see images; skip honestly
+    model = os.getenv("GROQ_MODEL")
+    data_uri = (f"data:{mime_type};base64,"
+                f"{base64.b64encode(image_bytes).decode('ascii')}")
+    resp = _post(
+        "https://api.groq.com/openai/v1/chat/completions",
+        headers={"Authorization": f"Bearer {os.environ['GROQ_API_KEY']}"},
+        payload={
+            "model": model,
+            "messages": [{"role": "user", "content": [
+                {"type": "text", "text": prompt},
+                {"type": "image_url", "image_url": {"url": data_uri}},
+            ]}],
+            "temperature": 0.1,
+        },
+        timeout=60.0,
+    )
+    resp.raise_for_status()
+    return resp.json()["choices"][0]["message"]["content"].strip() or None
+
+
+_VISION_CALLERS = {"gemini": _call_gemini_vision, "groq": _call_groq_vision}
+
+
+def generate_vision(prompt: str, image_bytes: bytes,
+                    mime_type: str) -> str | None:
+    """Run a prompt + one image on the provider chain, with the same
+    retry/backoff and cooldown discipline as ``generate_text``.
+    None = no vision-capable provider configured, or every attempt
+    failed — callers must treat that as "could not read the image",
+    never as licence to invent the content."""
+    for provider in provider_chain():
+        if _in_cooldown(provider):
+            print(f"[llm] {provider} skipped (cooldown)", file=sys.stderr)
+            continue
+        caller = _VISION_CALLERS[provider]
+        try:
+            result = _call_with_retry(
+                provider,
+                lambda caller=caller: caller(prompt, image_bytes, mime_type))
+        except Exception as exc:  # network, quota, bad key, bad shape
+            print(f"[llm] {provider} vision call failed: "
+                  f"{type(exc).__name__}: {exc}", file=sys.stderr)
+            continue
+        if result is not None:
+            return result
+    return None
 
 
 def generate_text(prompt: str) -> str | None:

@@ -6,13 +6,19 @@ from fastapi import APIRouter, File, HTTPException, UploadFile
 from pydantic import BaseModel, Field
 
 from ..repositories import get_repository
-from ..services import embeddings, link_ingest, rag
+from ..services import embeddings, link_ingest, ocr, rag
 from ..services.chunking import chunk_page_text, with_children
 from ..services.pdf_parser import count_pages_needing_ocr, extract_document
 
 router = APIRouter(prefix="/documents", tags=["documents"])
 
 PDF_MAGIC = b"%PDF-"
+JPEG_MAGIC = b"\xff\xd8\xff"
+PNG_MAGIC = b"\x89PNG\r\n\x1a\n"
+
+_IMAGE_KINDS = {".jpg": ("jpeg", "image/jpeg", JPEG_MAGIC, "JPEG"),
+                ".jpeg": ("jpeg", "image/jpeg", JPEG_MAGIC, "JPEG"),
+                ".png": ("png", "image/png", PNG_MAGIC, "PNG")}
 
 
 def _max_upload_bytes() -> int:
@@ -73,21 +79,64 @@ def list_documents(workspace_id: str | None = None):
     return get_repository().list_documents(workspace_id)
 
 
+def _upload_photo(repo, workspace: dict, filename: str, data: bytes,
+                  mime_type: str) -> dict:
+    """A photo of a page of notes: one image, OCR'd into a 1-page
+    document. When OCR is unavailable or cannot read the photo, the
+    document is still created with zero chunks and an honest warning
+    — exactly the pre-OCR scanned-page behaviour, never fake text."""
+    if not ocr.ocr_available():
+        document = _ingest_pages(repo, workspace, filename,
+                                 [{"page": 1, "text": ""}],
+                                 "ocr_unavailable", pages_needing_ocr=1)
+        return {**document, "warning":
+                "This photo could not be read: OCR needs a "
+                "vision-capable AI provider and none is configured "
+                "(a Gemini API key is required). The photo "
+                "contributed nothing to your notes."}
+    text = ocr.transcribe_image(data, mime_type)
+    if not text:
+        document = _ingest_pages(repo, workspace, filename,
+                                 [{"page": 1, "text": ""}],
+                                 ocr.EXTRACTOR_NAME, pages_needing_ocr=1)
+        return {**document, "warning":
+                "OCR was attempted on this photo but could not "
+                "extract readable text from it, so it contributed "
+                "nothing to your notes. A clearer, straighter photo "
+                "with better lighting may work."}
+    document = _ingest_pages(repo, workspace, filename,
+                             [{"page": 1, "text": text}],
+                             ocr.EXTRACTOR_NAME, pages_needing_ocr=0)
+    return {**document, "ocr_pages": 1}
+
+
 @router.post("/upload", status_code=201)
 async def upload_document(workspace_id: str, file: UploadFile = File(...)):
     repo = get_repository()
     workspace = repo.get_workspace(workspace_id)
     if not workspace:
         raise HTTPException(404, "Workspace not found")
-    if not (file.filename or "").lower().endswith(".pdf"):
-        raise HTTPException(400, "Only PDF uploads are supported")
+    filename = file.filename or ""
+    lowered = filename.lower()
+    image_kind = next((v for ext, v in _IMAGE_KINDS.items()
+                       if lowered.endswith(ext)), None)
+    is_pdf = lowered.endswith(".pdf")
+    if not is_pdf and image_kind is None:
+        raise HTTPException(400, "Only PDF, JPG and PNG uploads are "
+                                 "supported")
     data = await file.read()
-    # Upload validation: size cap first (413), then the PDF magic
-    # bytes (400) — an extension alone proves nothing about content.
+    # Upload validation: size cap first (413), then the magic bytes
+    # (400) — an extension alone proves nothing about content.
     if len(data) > _max_upload_bytes():
         raise HTTPException(
             413, f"File is larger than the "
                  f"{os.getenv('MAX_UPLOAD_MB') or 25} MB upload limit")
+    if image_kind is not None:
+        _, mime_type, magic, label = image_kind
+        if not data.startswith(magic):
+            raise HTTPException(400, f"This file does not look like a "
+                                     f"{label} image")
+        return _upload_photo(repo, workspace, filename, data, mime_type)
     if not data.startswith(PDF_MAGIC):
         raise HTTPException(400, "This file does not look like a PDF "
                                  "(missing %PDF- header)")
@@ -96,17 +145,42 @@ async def upload_document(workspace_id: str, file: UploadFile = File(...)):
     except ValueError as exc:
         raise HTTPException(400, str(exc)) from exc
     pages = extracted["pages"]
+    extractor = extracted["extractor"]
     pages_needing_ocr = count_pages_needing_ocr(pages)
 
-    document = _ingest_pages(repo, workspace, file.filename or "", pages,
-                             extracted["extractor"],
-                             pages_needing_ocr=pages_needing_ocr)
+    # Scanned pages: OCR the embedded page image (capped per
+    # document) before giving up on them. The count is then recomputed
+    # from what OCR actually filled — pages it could not read stay
+    # counted, and the warning below says which case happened.
+    ocr_info = None
     if pages_needing_ocr:
-        document = {**document, "warning":
-                    f"{pages_needing_ocr} of {len(pages)} page(s) "
-                    "appeared to be scanned images with no readable "
-                    "text, so they contributed nothing to your notes. "
-                    "OCR is not supported yet."}
+        ocr_info = ocr.enhance_pdf_pages(data, pages)
+        pages = ocr_info["pages"]
+        if ocr_info["ocr_pages"]:
+            extractor = f"{extractor}+{ocr.EXTRACTOR_NAME}"
+        pages_needing_ocr = count_pages_needing_ocr(pages)
+
+    document = _ingest_pages(repo, workspace, filename, pages, extractor,
+                             pages_needing_ocr=pages_needing_ocr)
+    if ocr_info and ocr_info["ocr_pages"]:
+        document = {**document, "ocr_pages": ocr_info["ocr_pages"]}
+    if pages_needing_ocr:
+        warning = (f"{pages_needing_ocr} of {len(pages)} page(s) "
+                   "appeared to be scanned images with no readable "
+                   "text, so they contributed nothing to your notes. ")
+        if ocr_info is None or not ocr_info["available"]:
+            warning += ("OCR could not be attempted: no "
+                        "vision-capable AI provider is configured "
+                        "(a Gemini API key is required).")
+        elif ocr_info["capped_pages"]:
+            warning += (f"OCR is capped at {ocr.pages_cap()} page(s) "
+                        f"per document, so "
+                        f"{ocr_info['capped_pages']} page(s) were not "
+                        "attempted.")
+        else:
+            warning += ("OCR was attempted on those pages but could "
+                        "not extract readable text from them.")
+        document = {**document, "warning": warning}
     return document
 
 
