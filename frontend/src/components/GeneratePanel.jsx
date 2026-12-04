@@ -8,12 +8,30 @@ const GRADE_BUTTONS = [
   { label: "Easy", grade: 5 },
 ];
 
+function MindMapNode({ node, depth }) {
+  const kids = node.children || [];
+  if (!kids.length) return <li className="mm-node">{node.title}</li>;
+  return (
+    <li className="mm-node">
+      <details open={depth < 2}>
+        <summary>{node.title}</summary>
+        <ul>
+          {kids.map((child, i) => (
+            <MindMapNode key={i} node={child} depth={depth + 1} />
+          ))}
+        </ul>
+      </details>
+    </li>
+  );
+}
+
 export default function GeneratePanel({ workspaceId }) {
   const [out, setOut] = useState("");
   const [msg, setMsg] = useState("");
   const [due, setDue] = useState(null);
   const [flipped, setFlipped] = useState(false);
   const [linkUrl, setLinkUrl] = useState("");
+  const [mindMap, setMindMap] = useState(null);
 
   async function onUpload(e) {
     const file = e.target.files[0];
@@ -38,6 +56,18 @@ export default function GeneratePanel({ workspaceId }) {
   async function run(kind) {
     const r = await generate(kind, workspaceId);
     setOut(JSON.stringify(r, null, 2));
+  }
+
+  async function runMindMap() {
+    const r = await generate("mind-map", workspaceId);
+    if (r.mind_map) {
+      setMindMap(r);
+      setOut("");
+      setMsg("");
+    } else {
+      setMindMap(null);
+      setMsg(r.detail || "Could not build a mind map");
+    }
   }
 
   async function onExport(kind) {
@@ -81,6 +111,7 @@ export default function GeneratePanel({ workspaceId }) {
         <button onClick={() => run("summary")}>Summary</button>
         <button onClick={() => run("flashcards")}>Flashcards</button>
         <button onClick={() => run("quiz")}>Quiz</button>
+        <button onClick={runMindMap}>Mind map</button>
         <button onClick={startReview}>Review due</button>
       </div>
       <div className="row">
@@ -88,6 +119,27 @@ export default function GeneratePanel({ workspaceId }) {
         <button onClick={() => onExport("study-pack")}>Export study pack (.md)</button>
       </div>
       {out && <pre className="output">{out}</pre>}
+      {mindMap && (
+        <div className="mindmap">
+          {mindMap.mode === "extractive_scaffold" ? (
+            <p className="mode">
+              Extractive scaffold — built from the section headings and key
+              sentences in your material, not by the AI model.
+            </p>
+          ) : (
+            <p className="mode">
+              Mind map from your material
+              {mindMap.sources?.length
+                ? ` (pages ${mindMap.sources.join(", ")})`
+                : ""}
+              {mindMap.cached ? " · cached" : ""}
+            </p>
+          )}
+          <ul className="mindmap-tree">
+            <MindMapNode node={mindMap.mind_map} depth={0} />
+          </ul>
+        </div>
+      )}
       {due && (
         <div className="review">
           {due.length === 0 ? (
