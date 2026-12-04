@@ -56,7 +56,7 @@ export default function GeneratePanel({ workspaceId }) {
   return (
     <section className="panel">
       <h2>Material</h2>
-      <input type="file" accept="application/pdf,image/jpeg,image/png" onChange={onUpload} />
+      <input type="file" accept="application/pdf,image/jpeg,image/png,application/vnd.openxmlformats-officedocument.wordprocessingml.document,application/vnd.openxmlformats-officedocument.presentationml.presentation,text/plain,text/markdown,.docx,.pptx,.txt,.md" onChange={onUpload} />
       <div className="row">
         <input
           type="url"

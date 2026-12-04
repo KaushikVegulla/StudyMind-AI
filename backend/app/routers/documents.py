@@ -6,7 +6,7 @@ from fastapi import APIRouter, Depends, File, HTTPException, UploadFile
 from pydantic import BaseModel, Field
 
 from ..repositories import get_repository
-from ..services import embeddings, link_ingest, ocr, rag
+from ..services import embeddings, link_ingest, ocr, office_parser, rag
 from ..services.auth import current_user_id
 from ..services.chunking import chunk_page_text, with_children
 from ..services.pdf_parser import count_pages_needing_ocr, extract_document
@@ -20,6 +20,17 @@ PNG_MAGIC = b"\x89PNG\r\n\x1a\n"
 _IMAGE_KINDS = {".jpg": ("jpeg", "image/jpeg", JPEG_MAGIC, "JPEG"),
                 ".jpeg": ("jpeg", "image/jpeg", JPEG_MAGIC, "JPEG"),
                 ".png": ("png", "image/png", PNG_MAGIC, "PNG")}
+
+# Plain-text uploads: extension -> is-markdown. The whole file is a
+# single page; Markdown gets a light syntax cleanup (see
+# services/office_parser.py).
+_TEXT_KINDS = {".txt": False, ".md": True}
+
+# Office uploads: extension -> extractor function. Both formats are
+# ZIP containers validated by their internal parts, never by the
+# extension alone.
+_OFFICE_KINDS = {".docx": office_parser.extract_docx,
+                 ".pptx": office_parser.extract_pptx}
 
 
 def _max_upload_bytes() -> int:
@@ -111,6 +122,29 @@ def _upload_photo(repo, workspace: dict, filename: str, data: bytes,
     return {**document, "ocr_pages": 1}
 
 
+def _upload_extracted(repo, workspace: dict, filename: str,
+                      extracted: dict) -> dict:
+    """Ingest the pages of a text-bearing file (TXT/MD/DOCX/PPTX)
+    through the shared pipeline. A file with no readable text still
+    creates its document — with zero chunks and an honest warning,
+    never invented content — and a document whose text hit the
+    extraction cap says so."""
+    document = _ingest_pages(repo, workspace, filename,
+                             extracted["pages"], extracted["extractor"])
+    warnings = []
+    if extracted.get("truncated"):
+        warnings.append(
+            "This file's text was longer than the extraction limit, "
+            "so only the first part was added to your notes.")
+    if not document["chunk_count"]:
+        warnings.append(
+            "No readable text was found in this file, so it "
+            "contributed nothing to your notes.")
+    if warnings:
+        document = {**document, "warning": " ".join(warnings)}
+    return document
+
+
 @router.post("/upload", status_code=201)
 async def upload_document(workspace_id: str, file: UploadFile = File(...),
                           user_id: str | None = Depends(current_user_id)):
@@ -122,10 +156,15 @@ async def upload_document(workspace_id: str, file: UploadFile = File(...),
     lowered = filename.lower()
     image_kind = next((v for ext, v in _IMAGE_KINDS.items()
                        if lowered.endswith(ext)), None)
+    text_kind = next((v for ext, v in _TEXT_KINDS.items()
+                      if lowered.endswith(ext)), None)
+    office_kind = next((v for ext, v in _OFFICE_KINDS.items()
+                        if lowered.endswith(ext)), None)
     is_pdf = lowered.endswith(".pdf")
-    if not is_pdf and image_kind is None:
-        raise HTTPException(400, "Only PDF, JPG and PNG uploads are "
-                                 "supported")
+    if not is_pdf and image_kind is None and text_kind is None \
+            and office_kind is None:
+        raise HTTPException(400, "Only PDF, JPG, PNG, DOCX, PPTX, "
+                                 "TXT and MD uploads are supported")
     data = await file.read()
     # Upload validation: size cap first (413), then the magic bytes
     # (400) — an extension alone proves nothing about content.
@@ -133,6 +172,24 @@ async def upload_document(workspace_id: str, file: UploadFile = File(...),
         raise HTTPException(
             413, f"File is larger than the "
                  f"{os.getenv('MAX_UPLOAD_MB') or 25} MB upload limit")
+    if text_kind is not None:
+        # A text file has no magic bytes of its own, but a known
+        # binary signature at the head means the file is mislabelled
+        # (a PDF/ZIP/image wearing a .txt name) — reject it like any
+        # other content/extension mismatch.
+        if data.startswith((PDF_MAGIC, office_parser.ZIP_MAGIC,
+                            JPEG_MAGIC, PNG_MAGIC)):
+            raise HTTPException(400, "This file does not look like "
+                                     "a plain-text file")
+        return _upload_extracted(
+            repo, workspace, filename,
+            office_parser.extract_text_file(data, markdown=text_kind))
+    if office_kind is not None:
+        try:
+            extracted = office_kind(data)
+        except ValueError as exc:
+            raise HTTPException(400, str(exc)) from exc
+        return _upload_extracted(repo, workspace, filename, extracted)
     if image_kind is not None:
         _, mime_type, magic, label = image_kind
         if not data.startswith(magic):
