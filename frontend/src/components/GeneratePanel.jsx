@@ -41,6 +41,7 @@ function MindMapNode({ node, depth }) {
 
 export default function GeneratePanel({
   workspaceId, workspaces, active, onSelect, onDataChanged,
+  subjectsLoading,
 }) {
   const [out, setOut] = useState("");
   const [msg, setMsg] = useState("");
@@ -225,7 +226,7 @@ export default function GeneratePanel({
 
   return (
     <div className="material">
-      <SubjectChips workspaces={workspaces} active={active} onSelect={onSelect} />
+      <SubjectChips workspaces={workspaces} active={active} onSelect={onSelect} loading={subjectsLoading} />
 
       <div
         className={`dropzone${dragOver ? " over" : ""}`}

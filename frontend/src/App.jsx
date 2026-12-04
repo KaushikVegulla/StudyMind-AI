@@ -65,6 +65,10 @@ export default function App() {
   // Workspace-scoped analytics for the active subject: feeds the
   // app bar's exam mini-line and the Progress tab's due badge.
   const [overview, setOverview] = useState(null);
+  // False until the first workspace fetch settles: until then the
+  // FALLBACK subjects are only a guess, so the chips show a loading
+  // placeholder instead of subjects that may not exist.
+  const [wsLoaded, setWsLoaded] = useState(false);
 
   const askScrollRef = useRef(null);
   const materialPaneRef = useRef(null);
@@ -77,8 +81,11 @@ export default function App() {
 
   useEffect(() => {
     getWorkspaces()
-      .then((ws) => { if (ws.length) { setWorkspaces(ws); setActive(ws[0].id); } })
-      .catch(() => {});
+      .then((ws) => {
+        setWsLoaded(true);
+        if (ws.length) { setWorkspaces(ws); setActive(ws[0].id); }
+      })
+      .catch(() => setWsLoaded(true));
   }, [sessionTick]);
 
   useEffect(() => {
@@ -123,8 +130,14 @@ export default function App() {
   }, [accountOpen]);
 
   const activeWorkspace = workspaces.find((w) => w.id === active);
-  const dueCount = overview?.flashcards?.due_now || 0;
-  const exam = overview?.exam || null;
+  // Only trust the overview when it describes the ACTIVE subject:
+  // while the fetch for a newly picked subject is in flight, the
+  // previous subject's exam date / due count must not render under
+  // the new subject's name.
+  const scoped = overview && overview.workspace_id === active
+    ? overview : null;
+  const dueCount = scoped?.flashcards?.due_now || 0;
+  const exam = scoped?.exam || null;
   const initials = avatarInitials(session?.user?.email);
 
   return (
@@ -220,6 +233,7 @@ export default function App() {
               onSelect={setActive}
               onDataChanged={bumpData}
               scrollRef={askScrollRef}
+              subjectsLoading={!wsLoaded}
             />
           </section>
           <section
@@ -235,6 +249,7 @@ export default function App() {
                 active={active}
                 onSelect={setActive}
                 onDataChanged={bumpData}
+                subjectsLoading={!wsLoaded}
               />
             </div>
           </section>
