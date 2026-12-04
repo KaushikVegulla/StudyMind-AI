@@ -13,6 +13,12 @@ create table if not exists workspaces (
   created_at timestamptz default now()
 );
 
+-- Accounts (Batch 4 Gap 5): owner_id stamps the Supabase user who
+-- created the workspace; NULL = legacy/shared, visible to everyone.
+-- The API enforces ownership in application code (repositories);
+-- existing installs gain the column here, no data migration.
+alter table workspaces add column if not exists owner_id uuid;
+
 create table if not exists documents (
   id uuid primary key default gen_random_uuid(),
   workspace_id uuid not null references workspaces(id) on delete cascade,
@@ -140,5 +146,10 @@ alter table chunks enable row level security;
 alter table messages enable row level security;
 alter table generated_items enable row level security;
 alter table flashcards enable row level security;
--- NOTE: owner-scoped policies are added with the auth step.
--- Do not ship permissive policies to production.
+-- NOTE: no RLS policies are defined here on purpose. The backend
+-- connects with its own database credentials and enforces workspace
+-- ownership in application code (Batch 4 Gap 5: verified Supabase
+-- JWT -> owner_id checks in the repositories). RLS stays enabled
+-- with no permissive policies, so the tables are not exposed through
+-- the Supabase client APIs; do not ship permissive policies to
+-- production.

@@ -4,10 +4,11 @@ from typing import Literal
 
 from pydantic import BaseModel, Field
 
-from fastapi import APIRouter
+from fastapi import APIRouter, Depends, HTTPException
 
 from ..repositories import get_repository
 from ..services import llm, rag
+from ..services.auth import current_user_id
 
 router = APIRouter(prefix="/chat", tags=["chat"])
 
@@ -24,8 +25,14 @@ class AskIn(BaseModel):
 
 
 @router.post("/ask")
-def ask(body: AskIn):
+def ask(body: AskIn, user_id: str | None = Depends(current_user_id)):
     repo = get_repository()
+    # A signed-in caller asking inside another user's workspace gets
+    # the same 404 as everywhere else — retrieval must not leak
+    # chunks across owners. Anonymous callers are unaffected.
+    if body.workspace_id and user_id is not None and not repo.get_workspace(
+            body.workspace_id, owner_id=user_id):
+        raise HTTPException(404, "Workspace not found")
     chunks, retrieval_mode = rag.retrieve(body.question, body.workspace_id,
                                           repo, hyde=body.hyde)
     if not chunks:

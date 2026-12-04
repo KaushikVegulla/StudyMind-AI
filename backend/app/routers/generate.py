@@ -32,11 +32,12 @@ from __future__ import annotations
 import json
 import re
 
-from fastapi import APIRouter, HTTPException
+from fastapi import APIRouter, Depends, HTTPException
 from pydantic import BaseModel, Field
 
 from ..repositories import get_repository
 from ..services import llm, quiz_validation, rag, scheduling
+from ..services.auth import current_user_id
 
 router = APIRouter(prefix="/generate", tags=["generate"])
 
@@ -53,9 +54,19 @@ class ReviewIn(BaseModel):
     grade: int = Field(ge=0, le=5)
 
 
-def _chunks_for(body: GenerateIn) -> list[dict]:
+def _require_visible_workspace(workspace_id: str,
+                               user_id: str | None) -> None:
+    """404 unless the workspace exists *for this caller* — with a
+    verified token, another user's workspace is not visible (the
+    generation cache is checked after this, so cached payloads
+    cannot leak across owners either)."""
+    if not get_repository().get_workspace(workspace_id, owner_id=user_id):
+        raise HTTPException(404, "Workspace not found")
+
+
+def _chunks_for(body: GenerateIn, user_id: str | None = None) -> list[dict]:
     repo = get_repository()
-    if not repo.get_workspace(body.workspace_id):
+    if not repo.get_workspace(body.workspace_id, owner_id=user_id):
         raise HTTPException(404, "Workspace not found")
     # Parent chunks that have children are represented by their
     # children here too, so generation never sees the same passage
@@ -115,11 +126,13 @@ def _sentences(chunks: list[dict]) -> list[str]:
 
 
 @router.post("/summary")
-def summary(body: GenerateIn):
+def summary(body: GenerateIn,
+            user_id: str | None = Depends(current_user_id)):
+    _require_visible_workspace(body.workspace_id, user_id)
     cached = _cached(body, "summary")
     if cached is not None:
         return {**cached, "cached": True}
-    chunks = _chunks_for(body)
+    chunks = _chunks_for(body, user_id)
     if llm.configured_provider():
         text = llm.generate_text(
             "Summarise the study material below in clear paragraphs for a "
@@ -137,11 +150,13 @@ def summary(body: GenerateIn):
 
 
 @router.post("/flashcards")
-def flashcards(body: GenerateIn):
+def flashcards(body: GenerateIn,
+               user_id: str | None = Depends(current_user_id)):
+    _require_visible_workspace(body.workspace_id, user_id)
     cached = _cached(body, "flashcards")
     if cached is not None:
         return {**cached, "cached": True}
-    chunks = _chunks_for(body)
+    chunks = _chunks_for(body, user_id)
     cards = None
     mode = "extractive_scaffold"
     if llm.configured_provider():
@@ -168,19 +183,25 @@ def flashcards(body: GenerateIn):
 
 @router.get("/flashcards/due")
 def due_flashcards(workspace_id: str | None = None,
-                   document_id: str | None = None):
+                   document_id: str | None = None,
+                   user_id: str | None = Depends(current_user_id)):
     repo = get_repository()
-    if workspace_id and not repo.get_workspace(workspace_id):
+    if workspace_id and not repo.get_workspace(workspace_id,
+                                               owner_id=user_id):
         raise HTTPException(404, "Workspace not found")
     due = repo.list_due_flashcards(workspace_id, document_id)
     return {"flashcards": due, "count": len(due)}
 
 
 @router.post("/flashcards/review")
-def review_flashcard(body: ReviewIn):
+def review_flashcard(body: ReviewIn,
+                     user_id: str | None = Depends(current_user_id)):
     repo = get_repository()
     card = repo.get_flashcard(body.flashcard_id)
     if card is None:
+        raise HTTPException(404, "Flashcard not found")
+    if user_id is not None and not repo.get_workspace(
+            card["workspace_id"], owner_id=user_id):
         raise HTTPException(404, "Flashcard not found")
     state = scheduling.apply_review(card, body.grade)
     updated = repo.update_flashcard_review(body.flashcard_id, state)
@@ -188,11 +209,13 @@ def review_flashcard(body: ReviewIn):
 
 
 @router.post("/quiz")
-def quiz(body: GenerateIn):
+def quiz(body: GenerateIn,
+         user_id: str | None = Depends(current_user_id)):
+    _require_visible_workspace(body.workspace_id, user_id)
     cached = _cached(body, "quiz")
     if cached is not None:
         return {**cached, "cached": True}
-    chunks = _chunks_for(body)
+    chunks = _chunks_for(body, user_id)
     source_texts = [c["text"] for c in chunks]
     if llm.configured_provider():
         prompt = (

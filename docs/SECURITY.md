@@ -1,16 +1,27 @@
 # StudyMind AI — security notes
 
 An honest checklist of what this deployment does and does not do.
-StudyMind is currently a single-user demo: there is **no user
-authentication yet**, and this document says plainly where that
-leaves the security posture instead of papering over it.
+Accounts (Supabase Auth) exist but are **opt-in per deployment**
+and off by default: a deployment that does not set `SUPABASE_URL`
+is a single-user demo with no authentication, and this document
+says plainly where that leaves the security posture instead of
+papering over it.
 
 ## In place
 
 - **Row Level Security enabled** on every table in
   `supabase/schema.sql` (workspaces, documents, chunks, messages,
   generated_items, flashcards). No permissive policies are shipped;
-  owner-scoped policies arrive with the auth step.
+  workspace ownership is enforced in the API layer (below), not by
+  RLS policies.
+- **Optional Supabase Auth, verified in the API**: when
+  `SUPABASE_URL` is set, the backend verifies `Authorization:
+  Bearer` access tokens against the project's public JWKS
+  (signature, expiry, issuer, `authenticated` audience) and scopes
+  workspaces by the verified user id — workspaces a user creates
+  are stamped `owner_id`, and another user's workspace answers
+  `404` to them on every route. Invalid or expired tokens are
+  treated as anonymous, never as errors.
 - **CORS allowlist from the environment** (`CORS_ORIGINS`), not a
   wildcard: only the origins named there can call the API from a
   browser.
@@ -46,16 +57,20 @@ leaves the security posture instead of papering over it.
 
 ## Not in place yet — read before sharing a deployment
 
-- **No user authentication or authorisation.** Anyone who can reach
-  the API can create workspaces, upload PDFs and read generated
-  content. Do not expose a deployment with real student data until
-  auth lands.
+- **Authentication is opt-in, and anonymous access stays open.**
+  With `SUPABASE_URL` unset, anyone who can reach the API can
+  create workspaces, upload PDFs and read generated content. Even
+  with it set, requests *without* a token keep the anonymous
+  behaviour by design (legacy unowned workspaces stay shared), so
+  turning accounts on does not retroactively lock down a public
+  deployment — it gives signed-in users private workspaces of
+  their own.
 - **The backend's Postgres connection bypasses RLS by design.** The
   API connects with the database connection string (owner-level), so
   RLS policies do not constrain the backend itself; RLS currently
   protects only direct database access paths (e.g. Supabase client
-  libraries with the anon key). Per-user isolation must come from
-  the auth step plus owner checks in the API.
+  libraries with the anon key). Per-user isolation comes from the
+  owner checks in the API described above.
 - **Rate limiting is per-process, in-memory.** It resets on restart
   and does not coordinate across instances; the free tier runs one
   instance, which is the only topology it claims to cover.
