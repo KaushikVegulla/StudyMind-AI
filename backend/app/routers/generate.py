@@ -1,4 +1,4 @@
-"""Quiz / flashcard / summary generation.
+"""Quiz / flashcard / summary / mind-map generation.
 
 Two modes, always labelled in the response:
 
@@ -241,3 +241,111 @@ def quiz(body: GenerateIn,
                  for s in _sentences(chunks)[: body.count]]
     return _store(body, "quiz",
                   {"quiz": questions, "mode": "extractive_scaffold"})
+
+
+# -- mind map -----------------------------------------------------------------
+#
+# A mind map is a tree: {"title": str, "children": [node, ...]}. The
+# caps keep an LLM response from turning into an unreadable wall —
+# NotebookLM-style maps stay shallow and wide-bounded, and anything
+# past the caps is truncated, never a 500.
+
+MIND_MAP_MAX_DEPTH = 3      # levels below the root
+MIND_MAP_MAX_CHILDREN = 6   # children per node
+MIND_MAP_TITLE_LIMIT = 80   # characters per node title
+
+
+def _clean_mind_map_node(node, depth: int = 0) -> dict | None:
+    """Validate one LLM-proposed node defensively. Returns a cleaned
+    node, or None when the node itself is unusable (not an object, or
+    no usable title). Malformed children are dropped one by one;
+    children past the per-node cap and levels past the depth cap are
+    truncated."""
+    if not isinstance(node, dict):
+        return None
+    title = node.get("title")
+    if not isinstance(title, str) or not title.strip():
+        return None
+    cleaned = {"title": title.strip()[:MIND_MAP_TITLE_LIMIT]}
+    children = node.get("children")
+    if depth < MIND_MAP_MAX_DEPTH and isinstance(children, list):
+        kept = []
+        for child in children:
+            cleaned_child = _clean_mind_map_node(child, depth + 1)
+            if cleaned_child is not None:
+                kept.append(cleaned_child)
+            if len(kept) >= MIND_MAP_MAX_CHILDREN:
+                break
+        if kept:
+            cleaned["children"] = kept
+    return cleaned
+
+
+def _mind_map_scaffold(body: GenerateIn, chunks: list[dict]) -> dict:
+    """Extractive fallback tree, labelled ``extractive_scaffold``:
+    the root is the document (or workspace) title, its children are
+    the chunks' section headings in order, and each section gets up
+    to three leaf phrases from its own opening sentences. With no
+    sections at all, the children are opening-sentence phrases from
+    the first chunks. Nothing here is invented — every title is
+    copied out of the stored material or its metadata."""
+    repo = get_repository()
+    if body.document_id:
+        doc = next(d for d in repo.list_documents(body.workspace_id)
+                   if d["id"] == body.document_id)
+        root_title = doc["filename"]
+    else:
+        root_title = repo.get_workspace(body.workspace_id)["name"]
+    root: dict = {"title": root_title}
+
+    by_section: dict[str, list[dict]] = {}
+    for chunk in chunks:
+        section = (chunk.get("section") or "").strip()
+        if section:
+            by_section.setdefault(section, []).append(chunk)
+    children = []
+    if by_section:
+        for section, section_chunks in list(by_section.items())[
+                :MIND_MAP_MAX_CHILDREN]:
+            node: dict = {"title": section[:MIND_MAP_TITLE_LIMIT]}
+            leaves = [{"title": s[:60].rstrip() + ("…" if len(s) > 60 else "")}
+                      for s in _sentences(section_chunks)[:3]]
+            if leaves:
+                node["children"] = leaves
+            children.append(node)
+    else:
+        children = [{"title": s[:60].rstrip() + ("…" if len(s) > 60 else "")}
+                    for s in _sentences(chunks)[:MIND_MAP_MAX_CHILDREN]]
+    if children:
+        root["children"] = children
+    return root
+
+
+@router.post("/mind-map")
+def mind_map(body: GenerateIn,
+             user_id: str | None = Depends(current_user_id)):
+    _require_visible_workspace(body.workspace_id, user_id)
+    cached = _cached(body, "mind_map")
+    if cached is not None:
+        return {**cached, "cached": True}
+    chunks = _chunks_for(body, user_id)
+    sources = sorted({c["page"] for c in chunks})
+    tree = None
+    if llm.configured_provider():
+        raw = llm.generate_text(
+            "Create a mind map of the study material below as a JSON "
+            "tree. Reply with ONLY a JSON object of the form "
+            "{\"title\": \"<central topic>\", \"children\": "
+            "[{\"title\": \"<short phrase>\", \"children\": [...]}]}. "
+            f"At most {MIND_MAP_MAX_DEPTH} levels below the root and "
+            f"at most {MIND_MAP_MAX_CHILDREN} children per node. Node "
+            "titles are short phrases taken only from this material.\n\n"
+            + _context(chunks)
+        )
+        tree = _clean_mind_map_node(_parse_json(raw))
+    if tree is not None:
+        return _store(body, "mind_map",
+                      {"mind_map": tree, "mode": "llm", "sources": sources})
+    return _store(body, "mind_map",
+                  {"mind_map": _mind_map_scaffold(body, chunks),
+                   "mode": "extractive_scaffold", "sources": sources})

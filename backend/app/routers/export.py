@@ -16,7 +16,8 @@ read-only downloads, assembled only from what is actually stored:
 
 - ``GET /api/export/study-pack?workspace_id=…`` — one Markdown
   file: the workspace's documents, its stored summary, its
-  flashcards as Q/A, and its latest stored quiz with answers.
+  flashcards as Q/A, its latest stored quiz with answers, and its
+  stored mind map as a nested bullet tree.
   Sections for artefacts that do not exist are omitted outright,
   not padded with placeholders. Summaries/quizzes live in the
   generation cache keyed by count, so they are read through
@@ -57,6 +58,18 @@ def _download(body: str, filename: str, media_type: str) -> PlainTextResponse:
     return PlainTextResponse(
         body, media_type=media_type,
         headers={"Content-Disposition": f'attachment; filename="{filename}"'})
+
+
+def _mind_map_lines(node: dict, depth: int) -> list[str]:
+    """A stored mind-map tree as nested Markdown bullets: the title
+    at this depth, then each child one level deeper."""
+    lines = ["  " * depth + f"- {node['title']}"]
+    children = node.get("children")
+    if isinstance(children, list):
+        for child in children:
+            if isinstance(child, dict) and child.get("title"):
+                lines += _mind_map_lines(child, depth + 1)
+    return lines
 
 
 def _anki_field(text: str) -> str:
@@ -128,6 +141,12 @@ def export_study_pack(workspace_id: str,
             parts.append(f"**{i}. {item['question']}**")
             parts += [f"- {option}" for option in item.get("options", [])]
             parts += [f"- **Answer:** {item['answer']}", ""]
+
+    mind_map = repo.latest_generated(workspace_id, "mind_map")
+    tree = mind_map.get("mind_map") if mind_map else None
+    if isinstance(tree, dict) and tree.get("title"):
+        parts += ["## Mind map", ""]
+        parts += _mind_map_lines(tree, 0)
 
     return _download("\n".join(parts).rstrip() + "\n",
                      f"studymind-study-pack-{_slug(workspace['name'])}.md",
