@@ -1,4 +1,10 @@
 fastapi>=0.115
+# fastapi 0.165's telemetry middleware is incompatible with
+# opentelemetry-api 1.46: its get_logger() signature changed and
+# every request raises TypeError. 1.46 landed 2026-12-04 and broke
+# every fresh install (CI: 104 test failures; reproduced locally).
+# Pin below it until a fastapi release supports 1.46.
+opentelemetry-api<1.46
 uvicorn[standard]>=0.30
 pydantic>=2.7
 python-multipart>=0.0.9
