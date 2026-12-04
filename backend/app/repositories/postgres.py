@@ -210,6 +210,24 @@ class PostgresRepository:
                     "from documents d order by d.created_at")
             return [dict(r) for r in cur.fetchall()]
 
+    def delete_document(self, document_id: str,
+                        owner_id: str | None = None) -> bool:
+        # Chunks, generated items and flashcards reference the
+        # document with ON DELETE CASCADE, so one delete clears all
+        # of them.
+        with self._conn.cursor() as cur:
+            if owner_id is not None:
+                cur.execute(
+                    "select d.id from documents d join workspaces w "
+                    "on w.id = d.workspace_id where d.id = %s and "
+                    "(w.owner_id is null or w.owner_id = %s)",
+                    (document_id, owner_id))
+                if cur.fetchone() is None:
+                    return False
+            cur.execute("delete from documents where id = %s",
+                        (document_id,))
+            return cur.rowcount > 0
+
     _CHUNK_COLUMNS = ("c.id::text, c.document_id::text, "
                       "c.workspace_id::text, d.filename, c.page, "
                       "c.chunk_index as index, c.text, "

@@ -91,6 +91,14 @@ def list_documents(workspace_id: str | None = None):
     return get_repository().list_documents(workspace_id)
 
 
+@router.delete("/{document_id}", status_code=204)
+def delete_document(document_id: str,
+                    user_id: str | None = Depends(current_user_id)):
+    if not get_repository().delete_document(document_id,
+                                            owner_id=user_id):
+        raise HTTPException(404, "Document not found")
+
+
 def _upload_photo(repo, workspace: dict, filename: str, data: bytes,
                   mime_type: str) -> dict:
     """A photo of a page of notes: one image, OCR'd into a 1-page

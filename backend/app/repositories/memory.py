@@ -139,6 +139,22 @@ class MemoryRepository:
             docs = [d for d in docs if d["workspace_id"] == workspace_id]
         return docs
 
+    def delete_document(self, document_id: str,
+                        owner_id: str | None = None) -> bool:
+        doc = self.documents.get(document_id)
+        if doc is None:
+            return False
+        if self.get_workspace(doc["workspace_id"], owner_id) is None:
+            return False
+        del self.documents[document_id]
+        self.chunks = {c: ch for c, ch in self.chunks.items()
+                       if ch["document_id"] != document_id}
+        self.flashcards = {f: card for f, card in self.flashcards.items()
+                           if card.get("document_id") != document_id}
+        self.generated = {k: v for k, v in self.generated.items()
+                          if k[1] != document_id}
+        return True
+
     def list_chunks(self, workspace_id: str | None = None) -> list[dict]:
         chunks = list(self.chunks.values())
         if workspace_id:
