@@ -28,7 +28,7 @@ Deployed 18 Nov 2026 - Render free backend + Vercel frontend, CORS wired, seeded
 - Optional HyDE search (off by default): a hypothetical answer is embedded instead of the raw question
 - Generate quizzes (validated: 4 distinct options, one correct, grounded), flashcards, and summaries from the uploaded material only — generated once and cached, not re-billed per click
 - Flashcards with spaced repetition: FSRS scheduling by default (SM-2 available via `SRS_ENGINE=sm2`), with a due-cards review queue
-- Answer styles: concise / standard / exam
+- Answer styles: concise / standard / exam / socratic (tutor mode: a grounded hint plus a guiding question instead of the direct answer, unless you explicitly ask to be told)
 - LLM quota armour: retry with backoff, per-provider cooldown, Gemini → Groq → labelled extractive fallback
 - Security headers and per-IP rate limiting on the chat/generate endpoints (see `docs/SECURITY.md` — including what is *not* in place yet: no user auth)
 - Web app: FastAPI backend + React frontend

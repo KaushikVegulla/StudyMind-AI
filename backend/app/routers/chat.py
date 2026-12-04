@@ -15,7 +15,7 @@ router = APIRouter(prefix="/chat", tags=["chat"])
 class AskIn(BaseModel):
     question: str = Field(min_length=1)
     workspace_id: str | None = None
-    style: Literal["concise", "standard", "exam"] = "standard"
+    style: Literal["concise", "standard", "exam", "socratic"] = "standard"
     # HyDE (hypothetical document embeddings): opt-in, default off.
     # When on, the vector search embeds a short LLM-written
     # hypothetical answer instead of the raw question; any failure
