@@ -163,6 +163,14 @@ def fetch_public(url: str, http_get=None, resolver=None) -> tuple[str, str, byte
 _SKIP_TAGS = {"script", "style", "noscript", "template", "svg", "nav",
               "header", "footer", "aside", "form", "button", "select",
               "textarea", "iframe", "input"}
+# HTML void elements have no end tag, so they must never change the
+# skip depth: a bare <input> (e.g. a checkbox mobile-nav toggle at the
+# top of a page body) would otherwise leave the parser skipping
+# everything that follows it. Of the skip tags only <input> is void,
+# but the guard covers the general void-element case.
+_VOID_TAGS = {"area", "base", "br", "col", "embed", "hr", "img",
+              "input", "link", "meta", "param", "source", "track",
+              "wbr"}
 _BLOCK_TAGS = {"p", "div", "section", "article", "main", "li", "ul",
                "ol", "tr", "blockquote", "pre", "table",
                "h1", "h2", "h3", "h4", "h5", "h6", "br"}
@@ -175,20 +183,28 @@ class _ReadableTextParser(HTMLParser):
         self.parts: list[str] = []
         self._skip_depth = 0
         self._in_title = False
+        self._title_done = False
 
     def handle_starttag(self, tag, attrs):
         if tag in _SKIP_TAGS:
-            self._skip_depth += 1
+            if tag not in _VOID_TAGS:
+                self._skip_depth += 1
         elif tag == "title":
-            self._in_title = True
+            # Only the document's first (head) title counts. Later
+            # <title> elements — notably inside inline SVGs — must
+            # not pollute it, and a title inside skipped content
+            # (e.g. an <svg>) is not the page title at all.
+            if not self._skip_depth and not self._title_done:
+                self._in_title = True
         elif tag in _BLOCK_TAGS and not self._skip_depth:
             self.parts.append("\n")
 
     def handle_endtag(self, tag):
-        if tag in _SKIP_TAGS and self._skip_depth:
+        if tag in _SKIP_TAGS and tag not in _VOID_TAGS and self._skip_depth:
             self._skip_depth -= 1
-        elif tag == "title":
+        elif tag == "title" and self._in_title:
             self._in_title = False
+            self._title_done = True
         elif tag in _BLOCK_TAGS and not self._skip_depth:
             self.parts.append("\n")
 
@@ -266,8 +282,15 @@ def _default_transcript_snippets(video_id: str) -> list[dict]:
     except VideoUnavailable as exc:
         raise LinkIngestError("This video is unavailable") from exc
     except Exception as exc:
+        # Never leak the library's raw exception text to the user: it
+        # is a long multi-line dump with URLs and instructions (the
+        # usual cause is YouTube blocking transcript requests from a
+        # cloud IP). Map it to a short, honest message instead.
         raise LinkIngestError(
-            f"Could not retrieve this video's transcript: {exc}") from exc
+            "Could not retrieve this video's transcript. YouTube may "
+            "be blocking transcript requests from the server's cloud "
+            "IP — please try again later or use a different video."
+        ) from exc
     return [{"text": s.text, "start": float(s.start)}
             for s in fetched if (s.text or "").strip()]
 

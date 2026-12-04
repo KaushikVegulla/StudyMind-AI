@@ -153,6 +153,36 @@ def test_web_page_extracts_readable_text_and_title():
     assert "Copyright nobody" not in text    # <footer> stripped
 
 
+def test_bare_input_void_element_does_not_swallow_page_text():
+    # Regression (Gap 1.1): <input> is a void element with no end tag.
+    # Pages like docs.python.org open their mobile nav with a bare
+    # <input type="checkbox">; counting it in the skip depth made
+    # extraction return zero text for the whole page.
+    html = (b"<html><head><title>Introduction Notes</title></head>"
+            b"<body><input type=\"checkbox\" id=\"mobile-nav\">"
+            b"<main><p>Readable paragraph text that must survive a "
+            b"bare input element placed before it in the body.</p>"
+            b"</main></body></html>")
+    title, text = link_ingest.extract_readable(html, "text/html")
+    assert title == "Introduction Notes"
+    assert "Readable paragraph text" in text
+
+
+def test_title_ignores_inline_svg_title_elements():
+    # Regression (Gap 1.1): inline SVGs carry their own <title>
+    # (e.g. MDN's logos); only the document's first/head title counts.
+    html = (b"<html><head><title>Advanced JavaScript Objects</title>"
+            b"</head><body>"
+            b"<svg><title>Logo</title></svg>"
+            b"<svg><title>MDN</title></svg>"
+            b"<p>Objects in JavaScript are collections of key-value "
+            b"pairs used throughout the language.</p>"
+            b"</body></html>")
+    title, text = link_ingest.extract_readable(html, "text/html")
+    assert title == "Advanced JavaScript Objects"
+    assert "key-value" in text
+
+
 def test_page_with_no_readable_text_is_an_honest_error():
     def getter(url):
         return FakeResponse(200, {"content-type": "text/html"},
@@ -211,6 +241,32 @@ def test_youtube_without_transcript_is_an_honest_error():
             "https://www.youtube.com/watch?v=dQw4w9WgXcQ",
             http_get=lambda url: FakeResponse(404, {}, b""),
             resolver=fake_resolver, transcript_fetcher=no_transcript)
+
+
+def test_youtube_transcript_failure_is_a_short_clean_error(monkeypatch):
+    # Regression (Gap 1.1): when youtube-transcript-api raises (e.g.
+    # an IP block), its raw exception is a long multi-line dump with
+    # URLs/instructions — the user must get a short, clean message.
+    import youtube_transcript_api
+
+    raw = ("RAW_LIBRARY_DUMP: transcript request blocked\n"
+           "See https://example.invalid/some/very/long/instructions\n"
+           + "extra library detail line\n" * 20)
+
+    class BlockedApi:
+        def fetch(self, video_id):
+            raise RuntimeError(raw)
+
+    monkeypatch.setattr(youtube_transcript_api,
+                        "YouTubeTranscriptApi", BlockedApi)
+    with pytest.raises(LinkIngestError) as excinfo:
+        link_ingest._default_transcript_snippets("dQw4w9WgXcQ")
+    message = str(excinfo.value)
+    assert "RAW_LIBRARY_DUMP" not in message
+    assert "example.invalid" not in message
+    assert "\n" not in message
+    assert len(message) < 250
+    assert "transcript" in message.lower()
 
 
 def test_youtube_video_id_parsing():
