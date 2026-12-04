@@ -120,6 +120,26 @@ export function exportAudioOverview(workspaceId) {
     "studymind-audio-overview.wav");
 }
 
+export async function getDocuments(workspaceId) {
+  const r = await fetch(`${API}/api/documents?workspace_id=${workspaceId}`,
+                        { headers: await authHeaders() });
+  if (!r.ok) throw new Error("documents unavailable");
+  return r.json();
+}
+
+// Deletes one document; the backend removes its chunks and
+// everything generated from it (204 on success).
+export async function deleteDocument(documentId) {
+  const r = await fetch(`${API}/api/documents/${documentId}`, {
+    method: "DELETE",
+    headers: await authHeaders(),
+  });
+  if (!r.ok) {
+    const body = await r.json().catch(() => ({}));
+    throw new Error(body.detail || "delete failed");
+  }
+}
+
 export async function addLinkSource(workspaceId, url) {
   const r = await fetch(`${API}/api/documents/from-link`, {
     method: "POST",
