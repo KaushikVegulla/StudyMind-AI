@@ -1,5 +1,5 @@
 import { useState } from "react";
-import { addLinkSource, generate, getDueFlashcards, reviewFlashcard, uploadPdf } from "../api";
+import { addLinkSource, exportFlashcards, exportStudyPack, generate, getDueFlashcards, reviewFlashcard, uploadPdf } from "../api";
 
 const GRADE_BUTTONS = [
   { label: "Again", grade: 1 },
@@ -40,6 +40,16 @@ export default function GeneratePanel({ workspaceId }) {
     setOut(JSON.stringify(r, null, 2));
   }
 
+  async function onExport(kind) {
+    try {
+      if (kind === "flashcards") await exportFlashcards(workspaceId);
+      else await exportStudyPack(workspaceId);
+      setMsg("");
+    } catch (e) {
+      setMsg(e.message);
+    }
+  }
+
   async function startReview() {
     const r = await getDueFlashcards(workspaceId);
     setDue(r.flashcards || []);
@@ -72,6 +82,10 @@ export default function GeneratePanel({ workspaceId }) {
         <button onClick={() => run("flashcards")}>Flashcards</button>
         <button onClick={() => run("quiz")}>Quiz</button>
         <button onClick={startReview}>Review due</button>
+      </div>
+      <div className="row">
+        <button onClick={() => onExport("flashcards")}>Export for Anki</button>
+        <button onClick={() => onExport("study-pack")}>Export study pack (.md)</button>
       </div>
       {out && <pre className="output">{out}</pre>}
       {due && (

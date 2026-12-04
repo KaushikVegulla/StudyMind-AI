@@ -224,3 +224,13 @@ class MemoryRepository:
     def save_generated(self, workspace_id: str, document_id: str | None,
                        kind: str, count: int, payload: dict) -> None:
         self.generated[(workspace_id, document_id, kind, count)] = dict(payload)
+
+    def latest_generated(self, workspace_id: str,
+                         kind: str) -> dict | None:
+        # dict order is insertion order, so the last matching entry
+        # is the most recently first-stored payload of this kind
+        found = None
+        for (ws, _doc, k, _count), payload in self.generated.items():
+            if ws == workspace_id and k == kind:
+                found = payload
+        return dict(found) if found else None

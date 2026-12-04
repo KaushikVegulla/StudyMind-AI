@@ -32,6 +32,7 @@ Deployed 18 Nov 2026 - Render free backend + Vercel frontend, CORS wired, seeded
 - Flashcards with spaced repetition: FSRS scheduling by default (SM-2 available via `SRS_ENGINE=sm2`), with a due-cards review queue
 - Answer styles: concise / standard / exam / socratic (tutor mode: a grounded hint plus a guiding question instead of the direct answer, unless you explicitly ask to be told)
 - Progress panel: documents/chunks, flashcard totals, due-now count, a UTC day streak and 14 days of review activity from `GET /api/analytics/overview` — computed only from stored flashcard state (each card's `last_review_at`), and labelled as such; quiz attempts are not recorded, so no quiz scores are shown
+- Export: `GET /api/export/flashcards` downloads the workspace's flashcards as an Anki-importable tab-separated file, and `GET /api/export/study-pack` downloads one Markdown file with the documents list, the stored summary, flashcards and the latest quiz — sections for artefacts that were never generated are omitted, not padded
 - LLM quota armour: retry with backoff, per-provider cooldown, Gemini → Groq → labelled extractive fallback
 - Security headers and per-IP rate limiting on the chat/generate endpoints (see `docs/SECURITY.md`)
 - Installable PWA: web app manifest + icons and a hand-written service worker — the app shell is cached for instant/offline opens, while `/api/*` responses are never cached, so study data is never served stale
