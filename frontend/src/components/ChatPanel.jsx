@@ -13,7 +13,7 @@ const PROMPT_TEMPLATES = [
 
 export default function ChatPanel({
   workspaceId, workspaceName, workspaces, active, onSelect,
-  onDataChanged, scrollRef,
+  onDataChanged, scrollRef, subjectsLoading,
 }) {
   const [question, setQuestion] = useState("");
   const [style, setStyle] = useState("standard");
@@ -61,7 +61,7 @@ export default function ChatPanel({
     <div className="ask">
       <div className="ask-scroll" ref={scrollRef}>
         <div className="pane-inner">
-          <SubjectChips workspaces={workspaces} active={active} onSelect={onSelect} />
+          <SubjectChips workspaces={workspaces} active={active} onSelect={onSelect} loading={subjectsLoading} />
           <p className="cap-note">
             I answer from <b>your {workspaceName} materials</b> and cite
             the page. If it isn't in your notes, I'll say so.
