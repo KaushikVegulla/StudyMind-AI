@@ -77,7 +77,12 @@ class PostgresRepository:
     # keeps legacy unowned rows visible to everyone while hiding
     # other users' workspaces; without one, no predicate is added
     # and behaviour is exactly the pre-accounts behaviour.
-    _WORKSPACE_COLUMNS = "id::text, name, description, owner_id::text"
+    # exam_date is cast to text so it round-trips as the plain
+    # "YYYY-MM-DD" string the API uses everywhere; read raw, psycopg
+    # would hand back a datetime.date and the JSON shape would differ
+    # from the in-memory backend.
+    _WORKSPACE_COLUMNS = ("id::text, name, description, owner_id::text, "
+                          "exam_date::text")
 
     def list_workspaces(self, owner_id: str | None = None) -> list[dict]:
         sql = f"select {self._WORKSPACE_COLUMNS} from workspaces"
@@ -91,15 +96,36 @@ class PostgresRepository:
             return [dict(r) for r in cur.fetchall()]
 
     def create_workspace(self, name: str, description: str,
-                         owner_id: str | None = None) -> dict:
+                         owner_id: str | None = None,
+                         exam_date: str | None = None) -> dict:
         with self._conn.cursor() as cur:
             cur.execute(
-                "insert into workspaces (name, description, owner_id) "
-                "values (%s, %s, %s) "
+                "insert into workspaces (name, description, owner_id, "
+                "exam_date) values (%s, %s, %s, %s) "
                 f"returning {self._WORKSPACE_COLUMNS}",
-                (name, description, owner_id),
+                (name, description, owner_id, exam_date),
             )
             return dict(cur.fetchone())
+
+    def update_workspace(self, workspace_id: str, fields: dict,
+                         owner_id: str | None = None) -> dict | None:
+        # Column names come only from this fixed whitelist — never
+        # from the request — and every value stays a parameter.
+        updates = {k: fields[k] for k in
+                   ("name", "description", "exam_date") if k in fields}
+        if not updates:
+            return self.get_workspace(workspace_id, owner_id)
+        assignments = ", ".join(f"{key} = %s" for key in updates)
+        sql = (f"update workspaces set {assignments} where id = %s")
+        params: tuple = (*updates.values(), workspace_id)
+        if owner_id is not None:
+            sql += " and (owner_id is null or owner_id = %s)"
+            params = (*params, owner_id)
+        sql += f" returning {self._WORKSPACE_COLUMNS}"
+        with self._conn.cursor() as cur:
+            cur.execute(sql, params)
+            row = cur.fetchone()
+            return dict(row) if row else None
 
     def get_workspace(self, workspace_id: str,
                       owner_id: str | None = None) -> dict | None:

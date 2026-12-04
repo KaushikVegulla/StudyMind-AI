@@ -27,13 +27,22 @@ export default function App() {
       .catch(() => {});
   }, [sessionTick]);
 
+  // A workspace PATCH (today only the exam date uses it) returns the
+  // updated workspace: swap it into the list, and bump the tick so
+  // the Progress panel reloads and shows the new countdown.
+  const handleWorkspaceUpdated = (updated) => {
+    setWorkspaces((list) => list.map((w) => (w.id === updated.id ? updated : w)));
+    setSessionTick((t) => t + 1);
+  };
+
   return (
     <div className="layout">
-      <Sidebar workspaces={workspaces} active={active} onSelect={setActive} />
+      <Sidebar workspaces={workspaces} active={active} onSelect={setActive}
+               onWorkspaceUpdated={handleWorkspaceUpdated} />
       <main>
         <ChatPanel workspaceId={active} />
         <GeneratePanel workspaceId={active} />
-        <ProgressPanel workspaceId={active} />
+        <ProgressPanel workspaceId={active} refreshKey={sessionTick} />
       </main>
     </div>
   );
