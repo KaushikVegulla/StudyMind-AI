@@ -28,3 +28,10 @@ fastembed==0.9.1
 # Pin verified on PyPI (JSON API) on 2026-12-04: version 1.2.6 is the
 # latest release, depends only on requests + defusedxml, no torch.
 youtube-transcript-api==1.2.6
+# JWT verification for the optional Supabase accounts layer
+# (Batch 4 Gap 5): the backend verifies Supabase-issued access tokens
+# against the project's public JWKS. PyJWT is the standard, audited
+# Python JWT library; the [crypto] extra (cryptography) is what
+# verifies RS256/ES256 signatures. Only used when SUPABASE_URL is
+# set — without it the app stays fully anonymous, as before.
+PyJWT[crypto]>=2.8

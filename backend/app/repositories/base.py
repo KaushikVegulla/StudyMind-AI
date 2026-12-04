@@ -2,7 +2,10 @@
 
 Data shapes are plain dicts, matching the API responses:
 
-- workspace: {"id", "name", "description"}
+- workspace: {"id", "name", "description",
+              "owner_id" (Supabase user id | None — None marks the
+              legacy/shared workspaces from before accounts; see the
+              workspace methods below for the ownership rules)}
 - document:  {"id", "workspace_id", "filename", "pages", "chunk_count",
               "extractor", "pages_needing_ocr"}
 - chunk:     {"id", "document_id", "workspace_id", "filename",
@@ -31,11 +34,19 @@ class Repository(Protocol):
     def seed_if_empty(self) -> None: ...
     def counts(self) -> dict: ...
 
-    # workspaces
-    def list_workspaces(self) -> list[dict]: ...
-    def create_workspace(self, name: str, description: str) -> dict: ...
-    def get_workspace(self, workspace_id: str) -> dict | None: ...
-    def delete_workspace(self, workspace_id: str) -> bool: ...
+    # workspaces — ownership (Batch 4 Gap 5): every method takes an
+    # optional owner_id, the *verified* caller's user id. None (the
+    # anonymous default) means no ownership filtering at all — the
+    # pre-accounts behaviour. With an owner_id: create stamps it,
+    # list returns the caller's own plus legacy unowned workspaces,
+    # and get/delete treat another user's workspace as missing.
+    def list_workspaces(self, owner_id: str | None = None) -> list[dict]: ...
+    def create_workspace(self, name: str, description: str,
+                         owner_id: str | None = None) -> dict: ...
+    def get_workspace(self, workspace_id: str,
+                      owner_id: str | None = None) -> dict | None: ...
+    def delete_workspace(self, workspace_id: str,
+                         owner_id: str | None = None) -> bool: ...
 
     # documents and chunks
     def create_document(self, workspace_id: str, filename: str, pages: int,

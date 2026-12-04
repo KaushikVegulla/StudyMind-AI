@@ -72,31 +72,57 @@ class PostgresRepository:
             return dict(cur.fetchone())
 
     # -- workspaces ------------------------------------------------------------
-    def list_workspaces(self) -> list[dict]:
+    # Ownership (Batch 4 Gap 5): with a verified caller (owner_id
+    # given), the SQL predicate `(owner_id is null or owner_id = %s)`
+    # keeps legacy unowned rows visible to everyone while hiding
+    # other users' workspaces; without one, no predicate is added
+    # and behaviour is exactly the pre-accounts behaviour.
+    _WORKSPACE_COLUMNS = "id::text, name, description, owner_id::text"
+
+    def list_workspaces(self, owner_id: str | None = None) -> list[dict]:
+        sql = f"select {self._WORKSPACE_COLUMNS} from workspaces"
+        params: tuple = ()
+        if owner_id is not None:
+            sql += " where owner_id is null or owner_id = %s"
+            params = (owner_id,)
+        sql += " order by created_at"
         with self._conn.cursor() as cur:
-            cur.execute("select id::text, name, description from workspaces "
-                        "order by created_at")
+            cur.execute(sql, params)
             return [dict(r) for r in cur.fetchall()]
 
-    def create_workspace(self, name: str, description: str) -> dict:
+    def create_workspace(self, name: str, description: str,
+                         owner_id: str | None = None) -> dict:
         with self._conn.cursor() as cur:
             cur.execute(
-                "insert into workspaces (name, description) values (%s, %s) "
-                "returning id::text, name, description",
-                (name, description),
+                "insert into workspaces (name, description, owner_id) "
+                "values (%s, %s, %s) "
+                f"returning {self._WORKSPACE_COLUMNS}",
+                (name, description, owner_id),
             )
             return dict(cur.fetchone())
 
-    def get_workspace(self, workspace_id: str) -> dict | None:
+    def get_workspace(self, workspace_id: str,
+                      owner_id: str | None = None) -> dict | None:
+        sql = (f"select {self._WORKSPACE_COLUMNS} from workspaces "
+               "where id = %s")
+        params: tuple = (workspace_id,)
+        if owner_id is not None:
+            sql += " and (owner_id is null or owner_id = %s)"
+            params = (workspace_id, owner_id)
         with self._conn.cursor() as cur:
-            cur.execute("select id::text, name, description from workspaces "
-                        "where id = %s", (workspace_id,))
+            cur.execute(sql, params)
             row = cur.fetchone()
             return dict(row) if row else None
 
-    def delete_workspace(self, workspace_id: str) -> bool:
+    def delete_workspace(self, workspace_id: str,
+                         owner_id: str | None = None) -> bool:
+        sql = "delete from workspaces where id = %s"
+        params: tuple = (workspace_id,)
+        if owner_id is not None:
+            sql += " and (owner_id is null or owner_id = %s)"
+            params = (workspace_id, owner_id)
         with self._conn.cursor() as cur:
-            cur.execute("delete from workspaces where id = %s", (workspace_id,))
+            cur.execute(sql, params)
             return cur.rowcount > 0
 
     # -- documents and chunks ----------------------------------------------------

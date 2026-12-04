@@ -45,20 +45,36 @@ class MemoryRepository:
                 "chunks": len(self.chunks)}
 
     # -- workspaces --------------------------------------------------------
-    def list_workspaces(self) -> list[dict]:
-        return list(self.workspaces.values())
+    @staticmethod
+    def _visible_to(ws: dict, owner_id: str | None) -> bool:
+        # Anonymous callers (owner_id None) see everything, as before
+        # accounts. A signed-in caller sees their own workspaces plus
+        # the legacy unowned ones; another user's workspace is hidden.
+        return (owner_id is None or ws.get("owner_id") is None
+                or ws.get("owner_id") == owner_id)
 
-    def create_workspace(self, name: str, description: str) -> dict:
+    def list_workspaces(self, owner_id: str | None = None) -> list[dict]:
+        return [ws for ws in self.workspaces.values()
+                if self._visible_to(ws, owner_id)]
+
+    def create_workspace(self, name: str, description: str,
+                         owner_id: str | None = None) -> dict:
         wid = self._next_id("ws")
-        ws = {"id": wid, "name": name, "description": description}
+        ws = {"id": wid, "name": name, "description": description,
+              "owner_id": owner_id}
         self.workspaces[wid] = ws
         return ws
 
-    def get_workspace(self, workspace_id: str) -> dict | None:
-        return self.workspaces.get(workspace_id)
+    def get_workspace(self, workspace_id: str,
+                      owner_id: str | None = None) -> dict | None:
+        ws = self.workspaces.get(workspace_id)
+        if ws is None or not self._visible_to(ws, owner_id):
+            return None
+        return ws
 
-    def delete_workspace(self, workspace_id: str) -> bool:
-        if workspace_id not in self.workspaces:
+    def delete_workspace(self, workspace_id: str,
+                         owner_id: str | None = None) -> bool:
+        if self.get_workspace(workspace_id, owner_id) is None:
             return False
         del self.workspaces[workspace_id]
         self.chunks = {c: ch for c, ch in self.chunks.items()

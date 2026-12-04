@@ -8,6 +8,11 @@ body { margin: 0; font-family: system-ui, -apple-system, "Segoe UI", sans-serif;
 .sidebar li button { width: 100%; text-align: left; padding: 10px 12px; margin-bottom: 6px; background: #1c2440; color: #e8ecf4; border: 1px solid #2b3a5f; border-radius: 10px; cursor: pointer; }
 .sidebar li button.active { background: #2f6fed; border-color: #2f6fed; }
 .hint { color: #7e8fb3; font-size: 12px; line-height: 1.5; }
+.account { margin-top: 20px; border-top: 1px solid #26304a; padding-top: 16px; display: flex; flex-direction: column; gap: 8px; }
+.account h2 { font-size: 16px; margin: 0; }
+.account input { padding: 9px 11px; border-radius: 10px; border: 1px solid #2b3a5f; background: #0f1420; color: #e8ecf4; }
+.account-row { display: flex; gap: 8px; }
+.account-error { color: #ff9c9c; font-size: 12px; margin: 0; }
 main { flex: 1; padding: 24px; display: flex; flex-direction: column; gap: 20px; }
 .panel { background: #151b2c; border: 1px solid #26304a; border-radius: 14px; padding: 20px; }
 .panel form { display: flex; gap: 10px; }

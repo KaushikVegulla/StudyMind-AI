@@ -4,7 +4,7 @@ A RAG-based AI study assistant for students. Upload your lecture PDFs and notes 
 
 Built by **Vegulla Virendra Kaushik** — BTech CSE (AI & ML), Semester 3, Centurion University (CUTM), Bhubaneswar. StudyMind grew out of revising for his own Semester 3 exams (Probability Statistics, Cloud Practitioner AWS, Data Structures, Relational and Distributed Databases).
 
-> **Platform:** StudyMind AI is a **website**, not a native app. Students use it on a laptop with their PDFs open beside it, and a live link is what GitHub reviewers, internship panels, and judges can actually open. A PWA install option may be added later from this same codebase.
+> **Platform:** StudyMind AI is a **website**, not a native app. Students use it on a laptop with their PDFs open beside it, and a live link is what GitHub reviewers, internship panels, and judges can actually open. The same codebase is also an installable **PWA** (manifest + service worker), so it can be added to a phone or desktop home screen and its shell opens offline.
 
 ## Live demo
 
@@ -32,7 +32,9 @@ Deployed 18 Nov 2026 - Render free backend + Vercel frontend, CORS wired, seeded
 - Answer styles: concise / standard / exam / socratic (tutor mode: a grounded hint plus a guiding question instead of the direct answer, unless you explicitly ask to be told)
 - Progress panel: documents/chunks, flashcard totals, due-now count, a UTC day streak and 14 days of review activity from `GET /api/analytics/overview` — computed only from stored flashcard state (each card's `last_review_at`), and labelled as such; quiz attempts are not recorded, so no quiz scores are shown
 - LLM quota armour: retry with backoff, per-provider cooldown, Gemini → Groq → labelled extractive fallback
-- Security headers and per-IP rate limiting on the chat/generate endpoints (see `docs/SECURITY.md` — including what is *not* in place yet: no user auth)
+- Security headers and per-IP rate limiting on the chat/generate endpoints (see `docs/SECURITY.md`)
+- Installable PWA: web app manifest + icons and a hand-written service worker — the app shell is cached for instant/offline opens, while `/api/*` responses are never cached, so study data is never served stale
+- Optional accounts (Supabase Auth, off by default): when configured, students can sign up/in, workspaces they create are stamped with their user id and are private to them, and their subjects sync across devices — see [Accounts & sync](#accounts--sync-optional). Without the configuration the app is fully anonymous, exactly as before
 - Web app: FastAPI backend + React frontend
 
 ## Architecture
@@ -95,6 +97,14 @@ npm run dev
 
 Copy `.env.example` to `.env`. The app runs without any keys: with no `DATABASE_URL` it uses the in-memory repository, and the LLM layer reports itself as not configured instead of faking answers. To use real persistence, set `DATABASE_URL` to a Supabase Postgres connection string — the backend applies `supabase/schema.sql` itself on first run and switches to pgvector storage and search. No code change.
 
+## Accounts & sync (optional)
+
+Accounts are **off by default** and switch on by configuration alone — no code change, and nothing about the anonymous app changes when they are off.
+
+- **Backend:** set `SUPABASE_URL` to the Supabase project URL. The API then verifies any `Authorization: Bearer <token>` against the project's public JWKS (`/auth/v1/.well-known/jwks.json`, cached for 10 minutes) with PyJWT. A verified token stamps workspaces its owner creates with their user id (`workspaces.owner_id`); signed-in lists show the user's own workspaces plus the legacy unowned ones, and another user's workspace answers 404 to them on every route. No token — or an invalid/expired one — means anonymous, never an error.
+- **Frontend:** build with `VITE_SUPABASE_URL` and `VITE_SUPABASE_ANON_KEY` (the project's public anon key, from the Supabase dashboard → Project Settings → API) and a sign-in/sign-up control appears in the sidebar. Sign-in talks to Supabase Auth's REST API directly — no SDK — and the session lives in `localStorage`, with the access token refreshed from the refresh token on expiry. The anon key is a public client key by design; the backend verifies the JWT itself, so the frontend is never trusted on its own.
+- **Sync:** there is deliberately no sync engine. All study data already lives server-side in Supabase Postgres, scoped by owner — sign in on any device and the same subjects, documents and flashcards are simply there.
+
 ## Current status
 
 Working: repository structure, FastAPI backend with `/health` (reports persistence backend, embeddings, and LLM state), workspace CRUD, PDF upload with per-page parsing and chunking, a retrieval-and-citation chat endpoint, and generation endpoints (summary / flashcards / quiz in extractive scaffold mode), plus a React shell with subject sidebar, upload, and chat panels.
@@ -111,9 +121,8 @@ No accuracy numbers on real student notes are published yet — the eval harness
 
 ## Roadmap
 
-- Auth (Supabase Auth): sign-in and private workspaces — until then the app is single-user/demo (see `docs/SECURITY.md`)
+- Sharing: letting an owner invite specific people into a workspace (accounts and per-owner workspaces exist; invitations do not yet)
 - OCR quality follow-ups: handwriting accuracy varies with photo quality, and Gemini's free-tier vision quota is shared with chat — a paid or self-hosted OCR engine is a later option
-- Optional later: PWA installability from the same website codebase
 
 ## License
 

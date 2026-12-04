@@ -8,19 +8,21 @@ scoped to one workspace with ``?workspace_id=``.
 """
 from __future__ import annotations
 
-from fastapi import APIRouter, HTTPException
+from fastapi import APIRouter, Depends, HTTPException
 
 from ..repositories import get_repository
 from ..services import analytics
+from ..services.auth import current_user_id
 
 router = APIRouter(prefix="/analytics", tags=["analytics"])
 
 
 @router.get("/overview")
-def overview(workspace_id: str | None = None):
+def overview(workspace_id: str | None = None,
+             user_id: str | None = Depends(current_user_id)):
     repo = get_repository()
     if workspace_id:
-        if not repo.get_workspace(workspace_id):
+        if not repo.get_workspace(workspace_id, owner_id=user_id):
             raise HTTPException(404, "Workspace not found")
         totals = {"workspaces": 1,
                   "documents": len(repo.list_documents(workspace_id)),

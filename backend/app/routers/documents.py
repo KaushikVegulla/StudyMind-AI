@@ -2,11 +2,12 @@ from __future__ import annotations
 
 import os
 
-from fastapi import APIRouter, File, HTTPException, UploadFile
+from fastapi import APIRouter, Depends, File, HTTPException, UploadFile
 from pydantic import BaseModel, Field
 
 from ..repositories import get_repository
 from ..services import embeddings, link_ingest, ocr, rag
+from ..services.auth import current_user_id
 from ..services.chunking import chunk_page_text, with_children
 from ..services.pdf_parser import count_pages_needing_ocr, extract_document
 
@@ -111,9 +112,10 @@ def _upload_photo(repo, workspace: dict, filename: str, data: bytes,
 
 
 @router.post("/upload", status_code=201)
-async def upload_document(workspace_id: str, file: UploadFile = File(...)):
+async def upload_document(workspace_id: str, file: UploadFile = File(...),
+                          user_id: str | None = Depends(current_user_id)):
     repo = get_repository()
-    workspace = repo.get_workspace(workspace_id)
+    workspace = repo.get_workspace(workspace_id, owner_id=user_id)
     if not workspace:
         raise HTTPException(404, "Workspace not found")
     filename = file.filename or ""
@@ -190,14 +192,15 @@ class LinkIn(BaseModel):
 
 
 @router.post("/from-link", status_code=201)
-def add_document_from_link(body: LinkIn):
+def add_document_from_link(body: LinkIn,
+                           user_id: str | None = Depends(current_user_id)):
     """Add a web page or YouTube video as a citable document.
 
     Fetching and transcript retrieval are SSRF-guarded and bounded
     (see services/link_ingest.py); a source with no readable text or
     no captions is an honest 400, never invented content."""
     repo = get_repository()
-    workspace = repo.get_workspace(body.workspace_id)
+    workspace = repo.get_workspace(body.workspace_id, owner_id=user_id)
     if not workspace:
         raise HTTPException(404, "Workspace not found")
     try:

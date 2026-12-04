@@ -4,6 +4,7 @@ import ChatPanel from "./components/ChatPanel";
 import GeneratePanel from "./components/GeneratePanel";
 import ProgressPanel from "./components/ProgressPanel";
 import { getWorkspaces } from "./api";
+import { onSessionChange } from "./auth";
 
 const FALLBACK = [
   { id: "local-dsa", name: "Data Structures" },
@@ -14,12 +15,17 @@ const FALLBACK = [
 export default function App() {
   const [workspaces, setWorkspaces] = useState(FALLBACK);
   const [active, setActive] = useState(FALLBACK[0].id);
+  // Bumped on sign in/out so the workspace list reloads scoped to
+  // the new caller (their own + the shared legacy subjects).
+  const [sessionTick, setSessionTick] = useState(0);
+
+  useEffect(() => onSessionChange(() => setSessionTick((t) => t + 1)), []);
 
   useEffect(() => {
     getWorkspaces()
       .then((ws) => { if (ws.length) { setWorkspaces(ws); setActive(ws[0].id); } })
       .catch(() => {});
-  }, []);
+  }, [sessionTick]);
 
   return (
     <div className="layout">
