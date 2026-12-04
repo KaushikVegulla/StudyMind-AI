@@ -254,7 +254,7 @@ def citation_for(chunk: dict) -> dict:
     }
 
 
-ANSWER_STYLES = ("concise", "standard", "exam")
+ANSWER_STYLES = ("concise", "standard", "exam", "socratic")
 
 _STYLE_INSTRUCTIONS = {
     "concise": "Style: concise. Answer directly in at most three short "
@@ -263,6 +263,21 @@ _STYLE_INSTRUCTIONS = {
     "exam": "Style: exam. Structure the answer for marks: start with a "
             "one-line definition, then the key points as a short list, "
             "then one example or application if the sources give one.",
+    # Socratic tutor (Batch 4, Gap 2 — the Khanmigo pattern): guide,
+    # don't tell. The grounding and citation rules above still apply
+    # in full; only the delivery changes.
+    "socratic": "Style: socratic tutor. Do NOT give the final or "
+                "direct answer, even though the sources contain it. "
+                "Instead: (1) give ONE short hint that points at the "
+                "relevant idea in the sources, citing it like [S1]; "
+                "(2) end with exactly one guiding question that leads "
+                "the student to work out the answer themselves. Keep "
+                "it under four sentences before the question. "
+                "Exception: if the student's message itself explicitly "
+                "asks to just be told the answer (for example 'just "
+                "tell me' or 'give me the answer'), then answer "
+                "directly and completely, with citations, as the "
+                "standard style would.",
 }
 
 

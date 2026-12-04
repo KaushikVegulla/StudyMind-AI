@@ -28,6 +28,7 @@ export default function ChatPanel({ workspaceId }) {
           <option value="concise">Concise</option>
           <option value="standard">Standard</option>
           <option value="exam">Exam</option>
+          <option value="socratic">Socratic tutor</option>
         </select>
         <label title="HyDE: embed a hypothetical answer instead of the raw question for vector search">
           <input type="checkbox" checked={hyde}
