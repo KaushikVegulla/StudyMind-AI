@@ -208,6 +208,14 @@ def review_flashcard(body: ReviewIn,
     return {"flashcard": updated}
 
 
+@router.delete("/flashcards/{flashcard_id}", status_code=204)
+def delete_flashcard(flashcard_id: str,
+                     user_id: str | None = Depends(current_user_id)):
+    if not get_repository().delete_flashcard(flashcard_id,
+                                             owner_id=user_id):
+        raise HTTPException(404, "Flashcard not found")
+
+
 @router.post("/quiz")
 def quiz(body: GenerateIn,
          user_id: str | None = Depends(current_user_id)):
