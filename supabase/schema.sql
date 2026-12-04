@@ -10,6 +10,7 @@ create table if not exists workspaces (
   owner_id uuid,
   name text not null,
   description text default '',
+  exam_date date,
   created_at timestamptz default now()
 );
 
@@ -18,6 +19,11 @@ create table if not exists workspaces (
 -- The API enforces ownership in application code (repositories);
 -- existing installs gain the column here, no data migration.
 alter table workspaces add column if not exists owner_id uuid;
+
+-- Exam-date planner (Batch 4 Runner-up 5): one optional exam date
+-- per workspace (a plain calendar date, no time); NULL = no exam
+-- planned. Existing installs gain the column here, no data migration.
+alter table workspaces add column if not exists exam_date date;
 
 create table if not exists documents (
   id uuid primary key default gen_random_uuid(),

@@ -58,11 +58,22 @@ class MemoryRepository:
                 if self._visible_to(ws, owner_id)]
 
     def create_workspace(self, name: str, description: str,
-                         owner_id: str | None = None) -> dict:
+                         owner_id: str | None = None,
+                         exam_date: str | None = None) -> dict:
         wid = self._next_id("ws")
         ws = {"id": wid, "name": name, "description": description,
-              "owner_id": owner_id}
+              "owner_id": owner_id, "exam_date": exam_date}
         self.workspaces[wid] = ws
+        return ws
+
+    def update_workspace(self, workspace_id: str, fields: dict,
+                         owner_id: str | None = None) -> dict | None:
+        ws = self.get_workspace(workspace_id, owner_id)
+        if ws is None:
+            return None
+        for key in ("name", "description", "exam_date"):
+            if key in fields:
+                ws[key] = fields[key]
         return ws
 
     def get_workspace(self, workspace_id: str,

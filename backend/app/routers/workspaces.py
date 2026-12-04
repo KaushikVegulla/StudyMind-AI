@@ -1,7 +1,10 @@
 from __future__ import annotations
 
+import re
+from datetime import date
+
 from fastapi import APIRouter, Depends, HTTPException
-from pydantic import BaseModel, Field
+from pydantic import BaseModel, Field, field_validator
 
 from ..repositories import get_repository
 from ..services.auth import current_user_id
@@ -12,6 +15,36 @@ router = APIRouter(prefix="/workspaces", tags=["workspaces"])
 class WorkspaceIn(BaseModel):
     name: str = Field(min_length=1, max_length=80)
     description: str = ""
+
+
+_DATE_RE = re.compile(r"^\d{4}-\d{2}-\d{2}$")
+
+
+class WorkspacePatch(BaseModel):
+    """Partial workspace update (Batch 4 Runner-up 5). Only the
+    fields present in the request are changed; ``exam_date: null``
+    clears the date, which is how the light planner turns off."""
+    name: str | None = Field(default=None, min_length=1, max_length=80)
+    description: str | None = None
+    exam_date: str | None = None
+
+    @field_validator("exam_date")
+    @classmethod
+    def _check_exam_date(cls, value: str | None) -> str | None:
+        """Validate strictly: exactly YYYY-MM-DD and a real calendar
+        date (2026-02-30 is a 422, not a silent roll-over). Returns
+        the string unchanged — the stored value is the plain date,
+        with no time or timezone attached."""
+        if value is None:
+            return None
+        if not _DATE_RE.match(value):
+            raise ValueError("exam_date must be YYYY-MM-DD")
+        try:
+            date.fromisoformat(value)
+        except ValueError:
+            raise ValueError(
+                "exam_date is not a real calendar date") from None
+        return value
 
 
 # The user_id dependency is the verified Supabase caller, or None
@@ -35,6 +68,17 @@ def create_workspace(body: WorkspaceIn,
 def get_workspace(workspace_id: str,
                   user_id: str | None = Depends(current_user_id)):
     ws = get_repository().get_workspace(workspace_id, owner_id=user_id)
+    if not ws:
+        raise HTTPException(404, "Workspace not found")
+    return ws
+
+
+@router.patch("/{workspace_id}")
+def update_workspace(workspace_id: str, body: WorkspacePatch,
+                     user_id: str | None = Depends(current_user_id)):
+    ws = get_repository().update_workspace(
+        workspace_id, body.model_dump(exclude_unset=True),
+        owner_id=user_id)
     if not ws:
         raise HTTPException(404, "Workspace not found")
     return ws

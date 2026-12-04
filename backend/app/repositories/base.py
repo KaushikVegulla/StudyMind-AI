@@ -5,7 +5,9 @@ Data shapes are plain dicts, matching the API responses:
 - workspace: {"id", "name", "description",
               "owner_id" (Supabase user id | None — None marks the
               legacy/shared workspaces from before accounts; see the
-              workspace methods below for the ownership rules)}
+              workspace methods below for the ownership rules),
+              "exam_date" ("YYYY-MM-DD" | None — the optional exam
+              date for the light planner, Batch 4 Runner-up 5)}
 - document:  {"id", "workspace_id", "filename", "pages", "chunk_count",
               "extractor", "pages_needing_ocr"}
 - chunk:     {"id", "document_id", "workspace_id", "filename",
@@ -42,9 +44,16 @@ class Repository(Protocol):
     # and get/delete treat another user's workspace as missing.
     def list_workspaces(self, owner_id: str | None = None) -> list[dict]: ...
     def create_workspace(self, name: str, description: str,
-                         owner_id: str | None = None) -> dict: ...
+                         owner_id: str | None = None,
+                         exam_date: str | None = None) -> dict: ...
     def get_workspace(self, workspace_id: str,
                       owner_id: str | None = None) -> dict | None: ...
+    # Partial update: ``fields`` carries only the keys the caller
+    # wants changed (name / description / exam_date); an exam_date of
+    # None in fields clears the date. Returns the updated workspace,
+    # or None when it does not exist (or is not visible to owner_id).
+    def update_workspace(self, workspace_id: str, fields: dict,
+                         owner_id: str | None = None) -> dict | None: ...
     def delete_workspace(self, workspace_id: str,
                          owner_id: str | None = None) -> bool: ...
 

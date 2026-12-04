@@ -18,6 +18,22 @@ export async function getWorkspaces() {
   return r.json();
 }
 
+// Partial workspace update (rename, description, exam date). The
+// patch carries only the fields to change; exam_date: null clears
+// the date. Returns the updated workspace.
+export async function updateWorkspace(workspaceId, patch) {
+  const r = await fetch(`${API}/api/workspaces/${workspaceId}`, {
+    method: "PATCH",
+    headers: await authHeaders({ "Content-Type": "application/json" }),
+    body: JSON.stringify(patch),
+  });
+  if (!r.ok) {
+    const body = await r.json().catch(() => ({}));
+    throw new Error(body.detail || "workspace update failed");
+  }
+  return r.json();
+}
+
 export async function askQuestion(question, workspaceId, style = "standard", hyde = false) {
   const r = await fetch(`${API}/api/chat/ask`, {
     method: "POST",

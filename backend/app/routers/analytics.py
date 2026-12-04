@@ -21,14 +21,19 @@ router = APIRouter(prefix="/analytics", tags=["analytics"])
 def overview(workspace_id: str | None = None,
              user_id: str | None = Depends(current_user_id)):
     repo = get_repository()
+    exam_date = None
     if workspace_id:
-        if not repo.get_workspace(workspace_id, owner_id=user_id):
+        ws = repo.get_workspace(workspace_id, owner_id=user_id)
+        if not ws:
             raise HTTPException(404, "Workspace not found")
         totals = {"workspaces": 1,
                   "documents": len(repo.list_documents(workspace_id)),
                   "chunks": len(repo.list_chunks(workspace_id))}
+        # The exam countdown belongs to one subject: only the scoped
+        # overview carries the workspace's exam date (Runner-up 5).
+        exam_date = ws.get("exam_date")
     else:
         totals = repo.counts()
     return analytics.compute_overview(
         totals, repo.list_flashcards(workspace_id),
-        workspace_id=workspace_id)
+        workspace_id=workspace_id, exam_date=exam_date)
