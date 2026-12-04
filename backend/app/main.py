@@ -58,7 +58,8 @@ class SecurityHeadersMiddleware:
 
 # -- rate limiting ----------------------------------------------------------
 # Per-IP token bucket on the endpoints that spend LLM quota or CPU:
-# chat and generate. The limit is env-tunable (RATE_LIMIT_PER_MINUTE,
+# chat, generate and link ingestion (which spends network/CPU on
+# a user-supplied URL). The limit is env-tunable (RATE_LIMIT_PER_MINUTE,
 # default 60); 0 disables limiting.
 def _rate_limit_per_minute() -> int:
     try:
@@ -67,7 +68,8 @@ def _rate_limit_per_minute() -> int:
         return 60
 
 
-RATE_LIMITED_PREFIXES = ("/api/chat", "/api/generate")
+RATE_LIMITED_PREFIXES = ("/api/chat", "/api/generate",
+                         "/api/documents/from-link")
 rate_limiter = RateLimiter(_rate_limit_per_minute())
 
 

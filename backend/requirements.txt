@@ -24,3 +24,7 @@ fastembed==0.9.1
 # pulls torch-scale dependencies that do not fit the free tier. The
 # default extractor is pypdf either way.
 # docling
+# YouTube transcript retrieval for link ingestion (Batch 4 Gap 1).
+# Pin verified on PyPI (JSON API) on 2026-12-04: version 1.2.6 is the
+# latest release, depends only on requests + defusedxml, no torch.
+youtube-transcript-api==1.2.6

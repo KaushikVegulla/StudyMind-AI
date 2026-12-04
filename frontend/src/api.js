@@ -46,3 +46,12 @@ export async function generate(kind, workspaceId) {
   });
   return r.json();
 }
+
+export async function addLinkSource(workspaceId, url) {
+  const r = await fetch(`${API}/api/documents/from-link`, {
+    method: "POST",
+    headers: { "Content-Type": "application/json" },
+    body: JSON.stringify({ workspace_id: workspaceId, url }),
+  });
+  return r.json();
+}
