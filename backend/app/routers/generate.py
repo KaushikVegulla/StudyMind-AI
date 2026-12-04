@@ -1,4 +1,4 @@
-"""Quiz / flashcard / summary / mind-map generation.
+"""Quiz / flashcard / summary / mind-map / audio-overview generation.
 
 Two modes, always labelled in the response:
 
@@ -349,3 +349,90 @@ def mind_map(body: GenerateIn,
     return _store(body, "mind_map",
                   {"mind_map": _mind_map_scaffold(body, chunks),
                    "mode": "extractive_scaffold", "sources": sources})
+
+
+# -- audio overview -----------------------------------------------------------
+#
+# A narration script for the material (NotebookLM's signature
+# artefact, at script level): written to be HEARD, so it is plain
+# spoken sentences — no markdown, no bullets, no citation markers,
+# no URLs. Whatever produced the text, it is sanitised before it is
+# stored, because the same text later feeds a speech synthesiser
+# (routers/export.py) and the browser's speechSynthesis. The script
+# is the stored artefact; the audio file is synthesised on demand
+# and never stored.
+
+AUDIO_SCRIPT_MIN_CHARS = 300   # shorter than this is not an overview
+AUDIO_SCRIPT_MAX_CHARS = 4000  # ~4 minutes of narration, hard cap
+
+_URL_RE = re.compile(r"https?://\S+|www\.\S+")
+_CITATION_MARKER_RE = re.compile(r"\[\s*S\d+\s*\]")
+_MARKDOWN_CHARS_RE = re.compile(r"[#*_`~>]")
+_LIST_MARKER_RE = re.compile(r"^\s*(?:[-+•]|\d+[.)])\s+",
+                             flags=re.MULTILINE)
+
+
+def _sanitise_script(text: str) -> str:
+    """Make text safe to read aloud: URLs, ``[S1]`` citation markers,
+    markdown characters and list markers removed; whitespace
+    collapsed to single spaces."""
+    text = _URL_RE.sub("", text)
+    text = _CITATION_MARKER_RE.sub("", text)
+    text = _LIST_MARKER_RE.sub("", text)
+    text = _MARKDOWN_CHARS_RE.sub("", text)
+    return re.sub(r"\s+", " ", text).strip()
+
+
+def _bound_script(text: str) -> str:
+    """Cap a script at AUDIO_SCRIPT_MAX_CHARS, cutting at the last
+    sentence end inside the cap so narration never stops mid-word."""
+    if len(text) <= AUDIO_SCRIPT_MAX_CHARS:
+        return text
+    cut = text[:AUDIO_SCRIPT_MAX_CHARS]
+    end = max(cut.rfind(". "), cut.rfind("! "), cut.rfind("? "))
+    return cut[:end + 1] if end > 0 else cut.strip()
+
+
+@router.post("/audio-overview")
+def audio_overview(body: GenerateIn,
+                   user_id: str | None = Depends(current_user_id)):
+    _require_visible_workspace(body.workspace_id, user_id)
+    cached = _cached(body, "audio_overview")
+    if cached is not None:
+        return {**cached, "cached": True}
+    chunks = _chunks_for(body, user_id)
+    sources = sorted({c["page"] for c in chunks})
+    if llm.configured_provider():
+        raw = llm.generate_text(
+            "Write a narration script that a student can listen to as "
+            "an audio overview of the study material below. Write "
+            "only in natural spoken sentences meant to be read aloud: "
+            "no markdown, no headings, no bullet points, no lists, "
+            "no citation markers, no URLs. Cover the main points in "
+            "order, in connected prose, using only this material. "
+            "Aim for roughly 1200 to 2500 characters.\n\n"
+            + _context(chunks)
+        )
+        script = _sanitise_script(raw) if raw else ""
+        if len(script) >= AUDIO_SCRIPT_MIN_CHARS:
+            return _store(body, "audio_overview",
+                          {"script": _bound_script(script), "mode": "llm",
+                           "sources": sources,
+                           "document_id": body.document_id})
+    # Fallback, labelled extractive_scaffold like the siblings: the
+    # workspace's stored summary when one exists — workspace scope
+    # only, so a document request never narrates a different
+    # document's summary — otherwise the same extractive scaffold
+    # the summary route builds from the opening chunks.
+    stored_summary = None
+    if body.document_id is None:
+        latest = get_repository().latest_generated(body.workspace_id,
+                                                   "summary")
+        if latest and latest.get("summary"):
+            stored_summary = latest["summary"]
+    if stored_summary is None:
+        stored_summary = " ".join(c["text"] for c in chunks[:3])[:1200]
+    return _store(body, "audio_overview",
+                  {"script": _bound_script(_sanitise_script(stored_summary)),
+                   "mode": "extractive_scaffold", "sources": sources,
+                   "document_id": body.document_id})

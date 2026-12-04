@@ -361,6 +361,86 @@ def generate_vision(prompt: str, image_bytes: bytes,
     return None
 
 
+# -- speech (text-to-speech, used by routers/export.py) -------------------------
+#
+# Gemini's dedicated TTS models answer generateContent with an audio
+# part instead of text when the request sets ``responseModalities``
+# to AUDIO plus a ``speechConfig`` voice. The audio comes back as raw
+# PCM16 — mime type ``audio/L16;codec=pcm;rate=<hz>`` — and the
+# caller wraps it in a WAV header. Gemini-only: Groq exposes no
+# speech endpoint to this app, and synthesising with anything else
+# would mean faking the artefact.
+
+def _tts_model() -> str:
+    return os.getenv("GEMINI_TTS_MODEL") or "gemini-2.5-flash-preview-tts"
+
+
+def _tts_voice() -> str:
+    return os.getenv("GEMINI_TTS_VOICE") or "Kore"
+
+
+def _parse_pcm_rate(mime_type: str | None) -> int:
+    """Sample rate from a TTS mime type like
+    ``audio/L16;codec=pcm;rate=24000``; 24000 when the parameter is
+    absent or unparseable (the TTS models' usual rate)."""
+    if mime_type:
+        for part in mime_type.split(";"):
+            part = part.strip()
+            if part.startswith("rate="):
+                try:
+                    return int(part[len("rate="):])
+                except ValueError:
+                    break
+    return 24000
+
+
+def _call_gemini_tts(script: str) -> tuple[bytes, int] | None:
+    resp = _post(
+        (f"https://generativelanguage.googleapis.com/v1beta/models/"
+         f"{_tts_model()}:generateContent"),
+        headers={"x-goog-api-key": os.environ["GEMINI_API_KEY"]},
+        payload={
+            "contents": [{"parts": [{"text": script}]}],
+            "generationConfig": {
+                "responseModalities": ["AUDIO"],
+                "speechConfig": {"voiceConfig": {"prebuiltVoiceConfig":
+                                                 {"voiceName": _tts_voice()}}},
+            },
+        },
+        timeout=60.0,  # synthesis is slower than a text reply
+    )
+    resp.raise_for_status()
+    data = resp.json()
+    parts = data["candidates"][0]["content"]["parts"]
+    for part in parts:
+        inline = part.get("inlineData") or part.get("inline_data")
+        if inline and inline.get("data"):
+            pcm = base64.b64decode(inline["data"])
+            if pcm:
+                return pcm, _parse_pcm_rate(
+                    inline.get("mimeType") or inline.get("mime_type"))
+    return None
+
+
+def generate_speech(script: str) -> tuple[bytes, int] | None:
+    """Synthesise a narration script to (PCM16 bytes, sample rate)
+    via Gemini TTS, under the same retry/backoff and cooldown
+    discipline as the text calls. None = no Gemini key configured,
+    Gemini in cooldown, or synthesis failed — callers must report
+    the AI voice as unavailable, never serve a silent or fake file."""
+    if not os.getenv("GEMINI_API_KEY"):
+        return None
+    if _in_cooldown("gemini"):
+        print("[llm] gemini skipped (cooldown)", file=sys.stderr)
+        return None
+    try:
+        return _call_with_retry("gemini", lambda: _call_gemini_tts(script))
+    except Exception as exc:  # network, quota, bad key, bad shape
+        print(f"[llm] gemini TTS call failed: "
+              f"{type(exc).__name__}: {exc}", file=sys.stderr)
+        return None
+
+
 def generate_text(prompt: str) -> str | None:
     """Run a prompt on the provider chain (configured provider, then
     the other, each with retry/backoff and cooldown — see the module

@@ -1,8 +1,8 @@
-"""Downloads: flashcards for Anki + a workspace study pack.
+"""Downloads: flashcards for Anki, a workspace study pack, audio.
 
 Batch 4, runner-up 2 — generated material was trapped in the app
-(StudyFetch exports to Anki/Quizlet; StudyMind could not). Two
-read-only downloads, assembled only from what is actually stored:
+(StudyFetch exports to Anki/Quizlet; StudyMind could not). Read-only
+downloads, assembled only from what is actually stored:
 
 - ``GET /api/export/flashcards?workspace_id=…[&document_id=…]`` —
   a tab-separated text file Anki imports directly (its documented
@@ -26,16 +26,28 @@ read-only downloads, assembled only from what is actually stored:
 
 Ownership (Gap 5) matches every other router: with a verified
 token, another user's workspace is a 404 here too.
+
+Batch 4, runner-up 4 adds a third download:
+
+- ``GET /api/export/audio-overview?workspace_id=…[&document_id=…]``
+  — the stored narration script (``POST /api/generate/audio-overview``)
+  synthesised to a WAV file by Gemini TTS, on demand. The script is
+  the stored artefact; audio is never stored. No script yet is the
+  same honest 400 as an empty flashcard deck, and a TTS failure is
+  a 503 saying the AI voice is unavailable — never a silent file.
 """
 from __future__ import annotations
 
+import io
 import re
+import wave
 from datetime import datetime, timezone
 
 from fastapi import APIRouter, Depends, HTTPException
-from fastapi.responses import PlainTextResponse
+from fastapi.responses import PlainTextResponse, Response
 
 from ..repositories import get_repository
+from ..services import llm
 from ..services.auth import current_user_id
 
 router = APIRouter(prefix="/export", tags=["export"])
@@ -151,3 +163,49 @@ def export_study_pack(workspace_id: str,
     return _download("\n".join(parts).rstrip() + "\n",
                      f"studymind-study-pack-{_slug(workspace['name'])}.md",
                      "text/markdown; charset=utf-8")
+
+
+@router.get("/audio-overview")
+def export_audio_overview(workspace_id: str,
+                          document_id: str | None = None,
+                          user_id: str | None = Depends(current_user_id)):
+    repo = get_repository()
+    workspace = _visible_workspace(workspace_id, user_id)
+    if document_id and not any(d["id"] == document_id
+                                for d in repo.list_documents(workspace_id)):
+        raise HTTPException(404, "Document not found in this workspace")
+    # The generate route caches by count; the app always generates
+    # with the default count, and a script stored under any other
+    # count is found via latest_generated — accepted only when its
+    # recorded scope matches this request exactly.
+    stored = repo.get_generated(workspace_id, document_id,
+                                "audio_overview", 5)
+    if stored is None:
+        latest = repo.latest_generated(workspace_id, "audio_overview")
+        if latest and latest.get("document_id") == document_id:
+            stored = latest
+    script = (stored or {}).get("script")
+    if not script:
+        raise HTTPException(
+            400, "No audio overview script for this material yet — "
+                 "generate the audio overview first, then download "
+                 "the audio")
+    speech = llm.generate_speech(script)
+    if speech is None:
+        raise HTTPException(
+            503, "The AI voice is unavailable right now (Gemini TTS "
+                 "did not respond). The narration script can still "
+                 "be read aloud by your browser — use Listen in the "
+                 "app instead of this download")
+    pcm, rate = speech
+    buffer = io.BytesIO()
+    with wave.open(buffer, "wb") as wav:
+        wav.setnchannels(1)      # Gemini TTS returns mono PCM16
+        wav.setsampwidth(2)
+        wav.setframerate(rate)
+        wav.writeframes(pcm)
+    return Response(
+        buffer.getvalue(), media_type="audio/wav",
+        headers={"Content-Disposition":
+                 f'attachment; filename="studymind-audio-overview-'
+                 f'{_slug(workspace["name"])}.wav"'})
