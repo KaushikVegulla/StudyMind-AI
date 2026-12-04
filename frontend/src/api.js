@@ -47,6 +47,12 @@ export async function generate(kind, workspaceId) {
   return r.json();
 }
 
+export async function getAnalytics(workspaceId) {
+  const r = await fetch(`${API}/api/analytics/overview?workspace_id=${workspaceId}`);
+  if (!r.ok) throw new Error("analytics unavailable");
+  return r.json();
+}
+
 export async function addLinkSource(workspaceId, url) {
   const r = await fetch(`${API}/api/documents/from-link`, {
     method: "POST",

@@ -1,0 +1,32 @@
+"""Progress analytics overview (Batch 4, Gap 3).
+
+``GET /api/analytics/overview`` — headline study progress computed
+from stored data only (services/analytics.py documents exactly what
+the stored data can support, including what it cannot: there is no
+review-event log and quiz attempts are not recorded). Optionally
+scoped to one workspace with ``?workspace_id=``.
+"""
+from __future__ import annotations
+
+from fastapi import APIRouter, HTTPException
+
+from ..repositories import get_repository
+from ..services import analytics
+
+router = APIRouter(prefix="/analytics", tags=["analytics"])
+
+
+@router.get("/overview")
+def overview(workspace_id: str | None = None):
+    repo = get_repository()
+    if workspace_id:
+        if not repo.get_workspace(workspace_id):
+            raise HTTPException(404, "Workspace not found")
+        totals = {"workspaces": 1,
+                  "documents": len(repo.list_documents(workspace_id)),
+                  "chunks": len(repo.list_chunks(workspace_id))}
+    else:
+        totals = repo.counts()
+    return analytics.compute_overview(
+        totals, repo.list_flashcards(workspace_id),
+        workspace_id=workspace_id)

@@ -182,6 +182,12 @@ class MemoryRepository:
         card = self.flashcards.get(flashcard_id)
         return dict(card) if card else None
 
+    def list_flashcards(self, workspace_id: str | None = None) -> list[dict]:
+        cards = [dict(c) for c in self.flashcards.values()
+                 if workspace_id is None or c["workspace_id"] == workspace_id]
+        cards.sort(key=lambda c: c["due_at"])
+        return cards
+
     def update_flashcard_review(self, flashcard_id: str,
                                 state: dict) -> dict | None:
         card = self.flashcards.get(flashcard_id)
