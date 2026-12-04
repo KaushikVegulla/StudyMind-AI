@@ -33,6 +33,15 @@ Models load lazily on first use, so the API runs fine before the
 optional dependency is installed; a backend whose model fails to
 load is marked failed for the rest of the process and the next
 backend in the chain is tried instead.
+
+Encoding is memory-bounded: texts are passed to the model in
+batches of ``EMBED_BATCH_SIZE`` (default 16, env-tunable) instead
+of one call for the whole ingest. A single unbounded ONNX batch
+for a large document (169 chunks from one web page) spiked a
+512 MB free-tier instance past its memory limit and crashed it
+(2026-12-04, Gap 1.2); batching keeps the peak at one batch's
+activations while the returned vectors stay complete and in
+input order.
 """
 from __future__ import annotations
 
@@ -41,6 +50,11 @@ import os
 MODEL_NAME = "BAAI/bge-small-en-v1.5"
 EMBEDDING_DIM = 384
 QUERY_PREFIX = "Represent this sentence for searching relevant passages: "
+
+# Texts per model call inside embed_texts. Small enough that one
+# batch's ONNX activations fit comfortably in a 512 MB instance,
+# large enough that per-call overhead stays negligible.
+DEFAULT_EMBED_BATCH_SIZE = 16
 
 _BACKENDS = ("fastembed", "sentence-transformers")
 
@@ -103,13 +117,32 @@ def _load_model(name: str):
     return model
 
 
+def _embed_batch_size() -> int:
+    try:
+        return max(1, int(os.getenv("EMBED_BATCH_SIZE")
+                          or DEFAULT_EMBED_BATCH_SIZE))
+    except ValueError:
+        return DEFAULT_EMBED_BATCH_SIZE
+
+
 def _encode_with(name: str, texts: list[str]) -> list[list[float]]:
     model = _load_model(name)
-    if name == "fastembed":
-        vectors = model.embed(texts)
-    else:
-        vectors = model.encode(texts, normalize_embeddings=True)
-    return [list(map(float, v)) for v in vectors]
+    batch_size = _embed_batch_size()
+    vectors: list[list[float]] = []
+    for start in range(0, len(texts), batch_size):
+        batch = texts[start:start + batch_size]
+        if name == "fastembed":
+            encoded = model.embed(batch)
+        else:
+            encoded = model.encode(batch, normalize_embeddings=True)
+        # Materialise this batch before the next call so its
+        # activations/generator can be freed; only the plain float
+        # vectors (384 per text) are kept. If a batch raises, the
+        # exception propagates and embed_texts falls through to the
+        # next backend from scratch — partial results are never
+        # returned.
+        vectors.extend(list(map(float, v)) for v in encoded)
+    return vectors
 
 
 def embed_texts(texts: list[str]) -> list[list[float]]:
