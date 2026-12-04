@@ -8,7 +8,7 @@ from fastapi import FastAPI
 from fastapi.middleware.cors import CORSMiddleware
 
 from .repositories import get_repository
-from .routers import chat, documents, generate, workspaces
+from .routers import analytics, chat, documents, generate, workspaces
 from .services.rate_limit import RateLimiter
 
 load_dotenv()
@@ -116,6 +116,7 @@ app.include_router(workspaces.router, prefix="/api")
 app.include_router(documents.router, prefix="/api")
 app.include_router(chat.router, prefix="/api")
 app.include_router(generate.router, prefix="/api")
+app.include_router(analytics.router, prefix="/api")
 
 
 @app.get("/health")

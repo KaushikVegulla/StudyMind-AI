@@ -68,6 +68,9 @@ class Repository(Protocol):
     def get_flashcard(self, flashcard_id: str) -> dict | None: ...
     def update_flashcard_review(self, flashcard_id: str,
                                 state: dict) -> dict | None: ...
+    # every flashcard (any state), optionally scoped to one workspace —
+    # feeds the analytics overview (services/analytics.py)
+    def list_flashcards(self, workspace_id: str | None = None) -> list[dict]: ...
 
     # generation cache: one stored payload per
     # (workspace, document, kind, count); None document = whole workspace

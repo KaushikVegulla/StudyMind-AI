@@ -46,8 +46,8 @@ To switch on real persistence: create a Supabase project, then set `DATABASE_URL
 
 ## Components
 
-- `backend/app/routers/` - workspaces, documents, chat, generate
-- `backend/app/services/` - pdf_parser, chunking, embeddings, rag, llm, rerank, quiz_validation, srs (SM-2), fsrs, scheduling (engine selection), rate_limit
+- `backend/app/routers/` - workspaces, documents, chat, generate, analytics
+- `backend/app/services/` - pdf_parser, chunking, embeddings, rag, llm, rerank, quiz_validation, srs (SM-2), fsrs, scheduling (engine selection), rate_limit, analytics (progress overview: totals, due count, UTC streak and 14-day latest-review activity — computed from stored flashcard state only; there is no review-event log and quiz attempts are not recorded, and the response labels both limits)
 - `backend/app/repositories/` - base interface, memory backend, Postgres/pgvector backend
 - `backend/eval/` - golden-set evaluation harness and results
 - `frontend/src/` - sidebar of subject workspaces, chat panel with citation cards, material/generate panel

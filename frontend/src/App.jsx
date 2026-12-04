@@ -2,6 +2,7 @@ import { useEffect, useState } from "react";
 import Sidebar from "./components/Sidebar";
 import ChatPanel from "./components/ChatPanel";
 import GeneratePanel from "./components/GeneratePanel";
+import ProgressPanel from "./components/ProgressPanel";
 import { getWorkspaces } from "./api";
 
 const FALLBACK = [
@@ -26,6 +27,7 @@ export default function App() {
       <main>
         <ChatPanel workspaceId={active} />
         <GeneratePanel workspaceId={active} />
+        <ProgressPanel workspaceId={active} />
       </main>
     </div>
   );

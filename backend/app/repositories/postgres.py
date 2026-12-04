@@ -343,6 +343,17 @@ class PostgresRepository:
             row = cur.fetchone()
             return self._flashcard_row(row) if row else None
 
+    def list_flashcards(self, workspace_id: str | None = None) -> list[dict]:
+        sql = f"select {self._FLASHCARD_COLUMNS} from flashcards"
+        params: list = []
+        if workspace_id:
+            sql += " where workspace_id = %s"
+            params.append(workspace_id)
+        sql += " order by due_at"
+        with self._conn.cursor() as cur:
+            cur.execute(sql, params)
+            return [self._flashcard_row(r) for r in cur.fetchall()]
+
     def update_flashcard_review(self, flashcard_id: str,
                                 state: dict) -> dict | None:
         with self._conn.cursor() as cur:

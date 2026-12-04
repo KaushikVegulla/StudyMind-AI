@@ -29,6 +29,7 @@ Deployed 18 Nov 2026 - Render free backend + Vercel frontend, CORS wired, seeded
 - Generate quizzes (validated: 4 distinct options, one correct, grounded), flashcards, and summaries from the uploaded material only — generated once and cached, not re-billed per click
 - Flashcards with spaced repetition: FSRS scheduling by default (SM-2 available via `SRS_ENGINE=sm2`), with a due-cards review queue
 - Answer styles: concise / standard / exam / socratic (tutor mode: a grounded hint plus a guiding question instead of the direct answer, unless you explicitly ask to be told)
+- Progress panel: documents/chunks, flashcard totals, due-now count, a UTC day streak and 14 days of review activity from `GET /api/analytics/overview` — computed only from stored flashcard state (each card's `last_review_at`), and labelled as such; quiz attempts are not recorded, so no quiz scores are shown
 - LLM quota armour: retry with backoff, per-provider cooldown, Gemini → Groq → labelled extractive fallback
 - Security headers and per-IP rate limiting on the chat/generate endpoints (see `docs/SECURITY.md` — including what is *not* in place yet: no user auth)
 - Web app: FastAPI backend + React frontend
