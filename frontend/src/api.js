@@ -67,6 +67,37 @@ export async function getAnalytics(workspaceId) {
   return r.json();
 }
 
+// File downloads go through fetch (not a bare <a href>) so the
+// Authorization header above still applies when accounts are on;
+// the blob is then handed to a temporary anchor to save the file.
+export async function downloadExport(path, fallbackName) {
+  const r = await fetch(`${API}${path}`, { headers: await authHeaders() });
+  if (!r.ok) {
+    const body = await r.json().catch(() => ({}));
+    throw new Error(body.detail || "export failed");
+  }
+  const disposition = r.headers.get("Content-Disposition") || "";
+  const name = disposition.match(/filename="([^"]+)"/)?.[1] || fallbackName;
+  const url = URL.createObjectURL(await r.blob());
+  const a = document.createElement("a");
+  a.href = url;
+  a.download = name;
+  a.click();
+  URL.revokeObjectURL(url);
+}
+
+export function exportFlashcards(workspaceId) {
+  return downloadExport(
+    `/api/export/flashcards?workspace_id=${workspaceId}`,
+    "studymind-flashcards.txt");
+}
+
+export function exportStudyPack(workspaceId) {
+  return downloadExport(
+    `/api/export/study-pack?workspace_id=${workspaceId}`,
+    "studymind-study-pack.md");
+}
+
 export async function addLinkSource(workspaceId, url) {
   const r = await fetch(`${API}/api/documents/from-link`, {
     method: "POST",

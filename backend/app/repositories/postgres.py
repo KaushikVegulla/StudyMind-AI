@@ -410,6 +410,18 @@ class PostgresRepository:
             row = cur.fetchone()
             return dict(row["content"]) if row else None
 
+    def latest_generated(self, workspace_id: str,
+                         kind: str) -> dict | None:
+        with self._conn.cursor() as cur:
+            cur.execute(
+                "select content from generated_items where "
+                "workspace_id = %s and kind = %s "
+                "order by created_at desc limit 1",
+                (workspace_id, kind),
+            )
+            row = cur.fetchone()
+            return dict(row["content"]) if row else None
+
     def save_generated(self, workspace_id: str, document_id: str | None,
                        kind: str, count: int, payload: dict) -> None:
         with self._conn.cursor() as cur:

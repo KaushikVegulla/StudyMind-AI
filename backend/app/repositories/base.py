@@ -89,3 +89,9 @@ class Repository(Protocol):
                       kind: str, count: int) -> dict | None: ...
     def save_generated(self, workspace_id: str, document_id: str | None,
                        kind: str, count: int, payload: dict) -> None: ...
+    # the most recently stored payload of one kind for a workspace,
+    # whatever document/count it was generated with — feeds the
+    # study-pack export (routers/export.py), which cannot know the
+    # count a past generation used
+    def latest_generated(self, workspace_id: str,
+                         kind: str) -> dict | None: ...
