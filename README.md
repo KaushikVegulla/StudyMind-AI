@@ -22,6 +22,7 @@ Deployed 18 Nov 2026 - Render free backend + Vercel frontend, CORS wired, seeded
 
 - Subject workspaces (e.g. Data Structures, Databases, Cloud) to organise material
 - Upload lecture PDFs / notes into a workspace — validated (size cap, PDF magic bytes), with scanned-image pages detected and reported instead of silently producing nothing
+- Photos of handwritten notes (JPG/PNG, magic-byte validated) and scanned PDF pages are read with OCR via Gemini vision: a photo becomes a 1-page document, and a scanned page's embedded image is transcribed into that page's text. OCR is capped per document (`OCR_PAGES_PER_DOCUMENT`, default 10); pages it cannot read stay reported in the upload warning — OCR text is never invented
 - Add a source from a link: paste a web page URL (readable text extracted) or a YouTube URL (its caption transcript, grouped into ~1-minute segments) and it becomes a normal citable document through the same chunk/embed pipeline. Fetching is SSRF-guarded (http/https only, private/loopback/reserved addresses rejected, redirects re-validated and bounded, timeout and size cap, rate-limited like chat); a video with no captions returns an honest error instead of invented content
 - Ask questions and get answers with citations — document name, page number, and the chunk used
 - Parent-child retrieval: small child chunks are matched for precision, the parent chunk gives the answer its context, citations still name the child's page
@@ -111,7 +112,7 @@ No accuracy numbers on real student notes are published yet — the eval harness
 ## Roadmap
 
 - Auth (Supabase Auth): sign-in and private workspaces — until then the app is single-user/demo (see `docs/SECURITY.md`)
-- OCR for scanned pages (currently detected and reported, not processed)
+- OCR quality follow-ups: handwriting accuracy varies with photo quality, and Gemini's free-tier vision quota is shared with chat — a paid or self-hosted OCR engine is a later option
 - Optional later: PWA installability from the same website codebase
 
 ## License

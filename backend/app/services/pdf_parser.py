@@ -15,8 +15,10 @@ Extractor interface: one function, two implementations.
 Scanned pages: a page whose extracted text is shorter than
 ``MIN_PAGE_TEXT_CHARS`` almost certainly holds a scanned image, not
 text. Such pages are counted (``pages_needing_ocr``) and reported
-honestly on the document — there is no OCR in this app, so those
-pages contribute no chunks and the upload response says so.
+honestly on the document. ``services/ocr.py`` tries to read them via
+the page's embedded image (``extract_page_image`` below); a page
+whose image cannot be extracted, or whose OCR fails, stays counted
+and contributes no chunks — its text is never invented.
 """
 from __future__ import annotations
 
@@ -102,6 +104,56 @@ def extract_pages(pdf_bytes: bytes) -> list[dict]:
 
 def count_pages_needing_ocr(pages: list[dict]) -> int:
     """Pages with almost no extracted text: scanned images, most
-    likely. They contribute nothing until real OCR exists."""
+    likely. They contribute nothing until OCR reads them."""
     return sum(1 for p in pages
                if len((p.get("text") or "").strip()) < MIN_PAGE_TEXT_CHARS)
+
+
+def _image_mime(data: bytes) -> str | None:
+    """Sniff an extracted image's type from its magic bytes. Only
+    JPEG and PNG are returned: those are what the vision provider
+    accepts and what the photo-upload path validates."""
+    if data.startswith(b"\x89PNG\r\n\x1a\n"):
+        return "image/png"
+    if data.startswith(b"\xff\xd8\xff"):
+        return "image/jpeg"
+    return None
+
+
+def extract_page_image(pdf_bytes: bytes,
+                       page_number: int) -> tuple[bytes, str] | None:
+    """Return ``(image_bytes, mime_type)`` for the largest embedded
+    image on one page, or None when the page has no usable image.
+
+    Used to OCR scanned pages: a scanned page is (almost always) one
+    big embedded image. The PDF is re-opened per page on purpose —
+    OCR is capped per document, and this keeps only the current
+    page's image in memory instead of decoding every page at once.
+    Images whose bytes are not JPEG/PNG are skipped: the vision
+    provider cannot take them, and converting them would need an
+    imaging library the free tier deliberately does not carry.
+    """
+    try:
+        from pypdf import PdfReader
+    except ImportError as exc:  # pragma: no cover
+        raise RuntimeError("pypdf is not installed - see backend/requirements.txt") from exc
+    try:
+        reader = PdfReader(io.BytesIO(pdf_bytes))
+        page = reader.pages[page_number - 1]
+        images = list(page.images)
+    except Exception:
+        return None
+    best: tuple[bytes, str] | None = None
+    for image in images:
+        try:
+            data = image.data
+        except Exception:
+            continue
+        if not data:
+            continue
+        mime = _image_mime(data)
+        if mime is None:
+            continue
+        if best is None or len(data) > len(best[0]):
+            best = (data, mime)
+    return best

@@ -13,7 +13,7 @@ export default function Sidebar({ workspaces, active, onSelect }) {
           </li>
         ))}
       </ul>
-      <p className="hint">Upload a PDF, then ask a question. If the answer is not in your notes, StudyMind says so.</p>
+      <p className="hint">Upload a PDF or a photo of your handwritten notes, then ask a question. Photos and scanned pages are read with OCR. If the answer is not in your notes, StudyMind says so.</p>
     </aside>
   );
 }
