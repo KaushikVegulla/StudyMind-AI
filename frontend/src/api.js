@@ -15,7 +15,9 @@ export { ApiError, normalizeErrorDetail, parseErrorBody, readableErrorMessage };
 // importable from plain node --test, where it is undefined.
 const API = (import.meta.env && import.meta.env.VITE_API_URL) || "";
 
-// Deadlines per call kind. Plain reads/writes get 30s. Uploads and
+// Deadlines per call kind. Plain reads/writes get 65s — the
+// free-tier backend cold start alone can take ~50s, so a shorter
+// deadline would fail the first load of the day. Uploads and
 // link ingestion parse and embed a whole document, so 90s. Chat
 // answers and generation wait on an LLM, which regularly takes
 // longer than a normal request — 120s before giving up. The
@@ -23,7 +25,7 @@ const API = (import.meta.env && import.meta.env.VITE_API_URL) || "";
 // download gets 180s. (Previously nothing timed out at all and a
 // hung request left the UI waiting forever.)
 const TIMEOUT_MS = {
-  default: 30_000,
+  default: 65_000,
   upload: 90_000,
   llm: 120_000,
   audioExport: 180_000,
