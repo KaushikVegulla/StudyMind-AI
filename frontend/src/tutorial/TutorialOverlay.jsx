@@ -1,9 +1,23 @@
 import { useEffect, useRef, useState } from "react";
 import "./tutorial.css";
 
-// CSS-only spotlight tour card. The overlay itself never blocks
-// pointer events, so the highlighted control stays usable
-// (do-it-live); only the card captures clicks.
+function findTarget(step) {
+  if (!step.target) return null;
+  // First match that is actually rendered (hidden panes and
+  // unmounted forms measure 0x0 and are skipped).
+  for (const el of document.querySelectorAll(step.target)) {
+    const r = el.getBoundingClientRect();
+    if (r.width > 0 && r.height > 0) return el;
+  }
+  return null;
+}
+
+// CSS-only spotlight tour card. The overlay never blocks pointer
+// events, so the highlighted control stays usable (do-it-live);
+// only the card captures clicks. Step 1 is modal; later steps are
+// non-modal coachmarks so typing in the spotlight is never
+// trapped. The spotlight rect snaps (no animated geometry —
+// repaint jank on mobile); only the card fades.
 export default function TutorialOverlay({
   step,
   stepIndex,
@@ -12,51 +26,79 @@ export default function TutorialOverlay({
   onNext,
   onBack,
   onSkip,
-  onLater,
 }) {
   const [rect, setRect] = useState(null);
   const cardRef = useRef(null);
   const nextRef = useRef(null);
   const reduced = typeof window !== "undefined"
     && window.matchMedia?.("(prefers-reduced-motion: reduce)").matches;
+  const modal = stepIndex === 0;
 
-  // Measure the target and keep measuring while open, so the
-  // spotlight glides with layout changes, scrolling and resizes.
+  // Measure after the app has prepared the step's surface: tab
+  // switches unhide panes, so wait two frames before the first
+  // measure, then follow capture-phase scroll (nested scroll
+  // containers), resize and target size changes.
   useEffect(() => {
-    let frame = 0;
-    let last = null;
+    let raf1 = 0;
+    let raf2 = 0;
+    let observer = null;
     const measure = () => {
-      const el = step.target ? document.querySelector(step.target) : null;
-      const r = el && el.getClientRects().length
-        ? el.getBoundingClientRect()
-        : null;
-      const next = r && r.width > 0 && r.height > 0
-        ? { top: r.top, left: r.left, width: r.width, height: r.height }
-        : null;
-      const changed = JSON.stringify(next) !== JSON.stringify(last);
-      if (changed) {
-        last = next;
-        setRect(next);
+      const el = findTarget(step);
+      if (!el) {
+        setRect(null);
+        return;
       }
-      frame = requestAnimationFrame(measure);
+      const r = el.getBoundingClientRect();
+      setRect({ top: r.top, left: r.left, width: r.width, height: r.height });
+      if (observer && observer._el !== el) {
+        observer.disconnect();
+        observer.observe(el);
+        observer._el = el;
+      }
     };
-    const el = step.target ? document.querySelector(step.target) : null;
-    el?.scrollIntoView({
-      block: "center",
-      behavior: reduced ? "auto" : "smooth",
+    raf1 = requestAnimationFrame(() => {
+      raf2 = requestAnimationFrame(() => {
+        const el = findTarget(step);
+        el?.scrollIntoView({
+          block: "center",
+          behavior: reduced ? "auto" : "smooth",
+        });
+        measure();
+        // Scrolling settles after the smooth scroll; remeasure.
+        setTimeout(measure, reduced ? 0 : 350);
+      });
     });
-    frame = requestAnimationFrame(measure);
-    return () => cancelAnimationFrame(frame);
+    observer = typeof ResizeObserver !== "undefined"
+      ? new ResizeObserver(measure)
+      : null;
+    if (observer) observer.observe(document.body);
+    window.addEventListener("scroll", measure, true);
+    window.addEventListener("resize", measure);
+    return () => {
+      cancelAnimationFrame(raf1);
+      cancelAnimationFrame(raf2);
+      observer?.disconnect();
+      window.removeEventListener("scroll", measure, true);
+      window.removeEventListener("resize", measure);
+    };
     // eslint-disable-next-line react-hooks/exhaustive-deps
   }, [step.id]);
 
-  // Focus the primary action when the step changes.
+  // Focus: modal step focuses Next; the create step focuses the
+  // real name field when present so the user can just type.
   useEffect(() => {
+    if (step.id === "create-subject") {
+      const input = findTarget(step)?.querySelector?.("input");
+      if (input) {
+        input.focus({ preventScroll: true });
+        return;
+      }
+    }
     (nextRef.current || cardRef.current)?.focus({ preventScroll: true });
-  }, [step.id]);
+  }, [step.id, step.target]);
 
-  // Esc skips; Tab cycles within the card plus any focusable
-  // controls inside the spotlighted element (do-it-live fields).
+  // Esc dismisses (same as Skip). Focus is trapped only on the
+  // modal first step; coachmark steps never block typing.
   useEffect(() => {
     const onKey = (e) => {
       if (e.key === "Escape") {
@@ -64,17 +106,10 @@ export default function TutorialOverlay({
         onSkip();
         return;
       }
-      if (e.key !== "Tab") return;
-      const cardEls = cardRef.current
+      if (!modal || e.key !== "Tab") return;
+      const cycle = cardRef.current
         ? [...cardRef.current.querySelectorAll("button:not([disabled])")]
         : [];
-      const target = step.target ? document.querySelector(step.target) : null;
-      const targetEls = target
-        ? [...target.querySelectorAll(
-          "input:not([disabled]), button:not([disabled]), select, textarea, a[href]",
-        )].filter((el) => el.offsetParent !== null)
-        : [];
-      const cycle = [...targetEls, ...cardEls];
       if (!cycle.length) return;
       const idx = cycle.indexOf(document.activeElement);
       if (idx === -1) return;
@@ -86,7 +121,7 @@ export default function TutorialOverlay({
     };
     document.addEventListener("keydown", onKey, true);
     return () => document.removeEventListener("keydown", onKey, true);
-  }, [step.id, step.target, onSkip]);
+  }, [modal, onSkip]);
 
   const isLast = stepIndex === stepCount - 1;
   const pad = 8;
@@ -104,7 +139,7 @@ export default function TutorialOverlay({
   // stylesheet turns it into a bottom sheet (inline position is
   // only applied on wider viewports).
   let cardStyle;
-  if (rect && typeof window !== "undefined" && window.innerWidth >= 640) {
+  if (rect && typeof window !== "undefined" && window.innerWidth > 600) {
     const cardWidth = 340;
     const left = Math.min(
       Math.max(16, rect.left + rect.width / 2 - cardWidth / 2),
@@ -126,7 +161,7 @@ export default function TutorialOverlay({
         className={`tutorial-card${rect ? "" : " tutorial-card-centred"}`}
         style={cardStyle}
         role="dialog"
-        aria-modal="true"
+        aria-modal={modal}
         aria-labelledby="tutorial-title"
         tabIndex={-1}
       >
@@ -144,16 +179,11 @@ export default function TutorialOverlay({
         </p>
         <div className="tutorial-actions">
           <button type="button" className="tutorial-skip" onClick={onSkip}>
-            Skip tutorial
+            Skip tour
           </button>
           {stepIndex > 0 && (
             <button type="button" className="tutorial-back" onClick={onBack}>
               Back
-            </button>
-          )}
-          {step.requiresSubject && !canAdvance && onLater && (
-            <button type="button" className="tutorial-back" onClick={onLater}>
-              I&rsquo;ll do this later
             </button>
           )}
           <button
@@ -168,8 +198,8 @@ export default function TutorialOverlay({
         </div>
         {step.requiresSubject && !canAdvance && (
           <p className="tutorial-hint">
-            Create your subject above to continue, or choose
-            &ldquo;I&rsquo;ll do this later&rdquo;.
+            Create your subject above and the tour continues on its
+            own — or Skip tour to do it later.
           </p>
         )}
       </div>

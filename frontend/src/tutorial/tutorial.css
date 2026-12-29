@@ -12,11 +12,7 @@
   box-shadow: 0 0 0 9999px rgba(10, 14, 12, 0.55);
   outline: 2px solid var(--accent);
   outline-offset: 2px;
-  transition:
-    top 240ms ease,
-    left 240ms ease,
-    width 240ms ease,
-    height 240ms ease;
+  /* Rect snaps: animated geometry repaints the huge box-shadow. */
   pointer-events: none;
 }
 
@@ -31,7 +27,7 @@
   box-shadow: 0 18px 48px rgba(0, 0, 0, 0.28);
   padding: 18px;
   pointer-events: auto;
-  animation: tutorial-card-in 240ms ease;
+  animation: tutorial-card-in 200ms ease;
 }
 
 .tutorial-card-centred {
@@ -42,14 +38,8 @@
 }
 
 @keyframes tutorial-card-in {
-  from {
-    opacity: 0;
-    transform: translateY(8px);
-  }
-  to {
-    opacity: 1;
-    transform: translateY(0);
-  }
+  from { opacity: 0; }
+  to { opacity: 1; }
 }
 
 .tutorial-card h2 {
@@ -116,44 +106,17 @@
   font-size: 12.5px !important;
 }
 
-.tutorial-soft-prompt {
-  position: fixed;
-  left: 50%;
-  bottom: 96px;
-  transform: translateX(-50%);
-  z-index: 80;
-  display: flex;
-  align-items: center;
-  gap: 10px;
-  max-width: calc(100vw - 32px);
-  background: var(--surface);
-  color: var(--ink);
-  border: 1px solid var(--line);
-  border-radius: 999px;
-  box-shadow: 0 12px 32px rgba(0, 0, 0, 0.22);
-  padding: 8px 8px 8px 16px;
-  font-size: 14px;
-  animation: tutorial-card-in 240ms ease;
-}
-
-.tutorial-soft-prompt button {
-  min-height: 44px;
-  padding: 8px 14px;
-  border-radius: 999px;
-  white-space: nowrap;
-}
-
 .tutorial-replay {
   display: block;
   margin-top: 10px;
 }
 
-@media (max-width: 639px) {
+@media (max-width: 600px) {
   .tutorial-card {
     left: 16px !important;
     right: 16px;
     top: auto !important;
-    bottom: 16px !important;
+    bottom: calc(16px + env(safe-area-inset-bottom)) !important;
     width: auto;
     max-height: 44vh;
     overflow-y: auto;
@@ -170,8 +133,7 @@
     transition: none;
   }
 
-  .tutorial-card,
-  .tutorial-soft-prompt {
+  .tutorial-card {
     animation: none;
   }
 }

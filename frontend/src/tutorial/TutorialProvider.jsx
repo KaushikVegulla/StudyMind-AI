@@ -8,12 +8,10 @@ import {
 } from "react";
 import TutorialOverlay from "./TutorialOverlay";
 import {
-  TUTORIAL_COMPLETED_KEY,
-  TUTORIAL_PROMPTED_KEY,
   TUTORIAL_STEPS,
   readFlag,
   shouldAutoShow,
-  shouldSoftPrompt,
+  tutorialCompletedKey,
   writeFlag,
 } from "./steps";
 
@@ -23,7 +21,8 @@ export function useTutorial() {
   return useContext(TutorialContext);
 }
 
-// Replay control for the account popover / header.
+// Replay control for the account popover / header. Closes the
+// popover first (via onStart) so it never covers the spotlight.
 export function TutorialReplayButton({ onStart }) {
   const { startTutorial } = useTutorial();
   return (
@@ -41,12 +40,15 @@ export function TutorialReplayButton({ onStart }) {
 }
 
 // Owns tour state. Auto-shows once for a signed-in user with no
-// subjects; a soft prompt at most once for users who already have
-// subjects; never for anonymous visitors. Completion is a
-// localStorage flag for v1 — sign-out does not clear it, and
-// signing out mid-tour closes the tour without completing it.
+// subjects (gate: session && wsLoaded && !wsError && zero
+// subjects — App folds !wsError into wsLoaded). Never for
+// anonymous visitors, never forced on users who already have
+// subjects. Completion is a per-user localStorage flag for v1;
+// sign-out does not clear it, and signing out mid-tour closes
+// the tour without completing it.
 export default function TutorialProvider({
   signedIn,
+  userId,
   workspaceCount,
   wsLoaded,
   onPrepareStep,
@@ -54,63 +56,62 @@ export default function TutorialProvider({
 }) {
   const [open, setOpen] = useState(false);
   const [stepIndex, setStepIndex] = useState(0);
-  const [softPrompt, setSoftPrompt] = useState(false);
-  const [completed, setCompleted] = useState(() =>
-    readFlag(window.localStorage, TUTORIAL_COMPLETED_KEY));
+  const [completed, setCompleted] = useState(false);
   const startedWithZeroRef = useRef(false);
   const returnFocusRef = useRef(null);
-  const autoShownRef = useRef(false);
+  const autoShownForRef = useRef(null);
 
   const step = TUTORIAL_STEPS[stepIndex];
+
+  // Completion belongs to the signed-in user, not the browser.
+  useEffect(() => {
+    setCompleted(
+      userId
+        ? readFlag(window.localStorage, tutorialCompletedKey(userId))
+        : false,
+    );
+  }, [userId]);
 
   const startTutorial = useCallback(() => {
     returnFocusRef.current = document.activeElement;
     startedWithZeroRef.current = workspaceCount === 0;
-    setSoftPrompt(false);
     setStepIndex(0);
     setOpen(true);
   }, [workspaceCount]);
 
   const close = useCallback((markCompleted) => {
-    if (markCompleted) {
-      writeFlag(window.localStorage, TUTORIAL_COMPLETED_KEY);
+    if (markCompleted && userId) {
+      writeFlag(window.localStorage, tutorialCompletedKey(userId));
       setCompleted(true);
     }
     setOpen(false);
     returnFocusRef.current?.focus?.({ preventScroll: true });
-  }, []);
+  }, [userId]);
 
-  // Auto-show / soft-prompt decisions once subjects have loaded.
+  // Auto-show once per user when the gate is met.
   useEffect(() => {
-    if (open || autoShownRef.current) return;
-    const state = { signedIn, workspaceCount, wsLoaded, completed };
-    if (shouldAutoShow(state)) {
-      autoShownRef.current = true;
+    if (open || !userId || autoShownForRef.current === userId) return;
+    if (shouldAutoShow({ signedIn, workspaceCount, wsLoaded, completed })) {
+      autoShownForRef.current = userId;
       startTutorial();
-    } else if (shouldSoftPrompt({
-      ...state,
-      prompted: readFlag(window.localStorage, TUTORIAL_PROMPTED_KEY),
-    })) {
-      setSoftPrompt(true);
     }
-  }, [signedIn, workspaceCount, wsLoaded, completed, open, startTutorial]);
+  }, [signedIn, userId, workspaceCount, wsLoaded, completed, open, startTutorial]);
 
   // Sign-out mid-tour: unmount without writing completion.
   useEffect(() => {
-    if (!signedIn) {
-      setOpen(false);
-      setSoftPrompt(false);
-    }
+    if (!signedIn) setOpen(false);
   }, [signedIn]);
 
   // Let the app prepare the surface a step spotlights (switch tab,
-  // open the add-subject form) before measuring.
+  // collapse the add-subject form) before it is measured.
   useEffect(() => {
     if (open) onPrepareStep?.(step.id);
   }, [open, step.id, onPrepareStep]);
 
   // Do-it-live: creating the first subject during the create step
-  // advances the tour on its own.
+  // advances to Add notes (whose prepare step selects Material).
+  // The panes are unmounted while there is no active subject, so
+  // there is no "later" path into steps 3-4 — Skip exits instead.
   useEffect(() => {
     if (
       open
@@ -134,35 +135,9 @@ export default function TutorialProvider({
     else setStepIndex((i) => i + 1);
   }, [stepIndex, close]);
 
-  const dismissSoftPrompt = useCallback(() => {
-    writeFlag(window.localStorage, TUTORIAL_PROMPTED_KEY);
-    setSoftPrompt(false);
-  }, []);
-
   return (
     <TutorialContext.Provider value={{ startTutorial }}>
       {children}
-      {softPrompt && !open && (
-        <div className="tutorial-soft-prompt" role="status">
-          <span>New here? Take the short tour.</span>
-          <button
-            type="button"
-            onClick={() => {
-              writeFlag(window.localStorage, TUTORIAL_PROMPTED_KEY);
-              startTutorial();
-            }}
-          >
-            Start tutorial
-          </button>
-          <button
-            type="button"
-            className="tutorial-skip"
-            onClick={dismissSoftPrompt}
-          >
-            Not now
-          </button>
-        </div>
-      )}
       {open && (
         <TutorialOverlay
           step={step}
@@ -172,7 +147,6 @@ export default function TutorialProvider({
           onNext={handleNext}
           onBack={() => setStepIndex((i) => Math.max(i - 1, 0))}
           onSkip={() => close(true)}
-          onLater={() => setStepIndex((i) => i + 1)}
         />
       )}
     </TutorialContext.Provider>

@@ -214,10 +214,10 @@ export default function App() {
   // Tutorial steps spotlight real surfaces: prepare the tab/form
   // a step points at before it is measured.
   const prepareTutorialStep = useCallback((stepId) => {
-    if (stepId === "create-subject") setAddOpen(true);
+    if (stepId === "create-subject" && workspaces.length >= 1) setAddOpen(false);
     if (stepId === "add-notes") setTab("material");
     if (stepId === "ask") setTab("ask");
-  }, []);
+  }, [workspaces.length]);
 
   const activeWorkspace = workspaces.find((w) => w.id === active);
   // Only trust the overview when it describes the ACTIVE subject:
@@ -233,6 +233,7 @@ export default function App() {
   return (
     <TutorialProvider
       signedIn={Boolean(session)}
+      userId={session?.user?.id || null}
       workspaceCount={workspaces.length}
       wsLoaded={wsLoaded && !wsError}
       onPrepareStep={prepareTutorialStep}
@@ -387,6 +388,7 @@ export default function App() {
             <button
               type="button"
               className="text-link"
+              data-tutorial="add-subject"
               aria-expanded={addOpen}
               onClick={() => setAddOpen((o) => !o)}
             >
