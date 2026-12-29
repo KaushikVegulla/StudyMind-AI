@@ -83,19 +83,21 @@ def keyword_score(question_terms: set[str], text: str) -> int:
 
 
 def _keyword_ranked(question: str, workspace_id: str | None, repo,
-                    pool: int) -> list[dict]:
+                    pool: int,
+                    owner_id: str | None = None) -> list[dict]:
     """Keyword pool: use the repository keyword search when it has one
     (Postgres tsvector), else rank the workspace chunks in Python."""
     search = getattr(repo, "search_by_keyword", None)
     if callable(search):
         try:
-            hits = search(question, workspace_id, top_k=pool)
+            hits = search(question, workspace_id, top_k=pool,
+                          owner_id=owner_id)
             if hits:
                 return hits
         except Exception:
             pass
     terms = _terms(question)
-    candidates = repo.list_chunks(workspace_id)
+    candidates = repo.list_chunks(workspace_id, owner_id=owner_id)
     ranked = sorted(candidates,
                     key=lambda c: keyword_score(terms, c["text"]),
                     reverse=True)
@@ -160,13 +162,18 @@ def _hypothetical_answer(question: str) -> str | None:
 
 def retrieve(question: str, workspace_id: str | None, repo,
              top_k: int = 4, pool_size: int = POOL_SIZE,
-             hyde: bool = False) -> tuple[list[dict], str]:
+             hyde: bool = False,
+             owner_id: str | None = None) -> tuple[list[dict], str]:
     """Return (chunks, mode). An empty list means: refuse, do not
     answer. Mode is 'hybrid', 'vector' or 'keyword'.
 
     With ``hyde=True`` the vector pool is built from the embedding of
     a hypothetical answer instead of the raw question (see the module
-    docstring); the keyword pool always uses the raw question."""
+    docstring); the keyword pool always uses the raw question.
+
+    ``owner_id`` scopes every pool to workspaces visible to the
+    caller (None = anonymous = unowned only), so an unscoped
+    question can never retrieve another tenant's chunks."""
     vector_hits: list[dict] = []
     if embeddings.embeddings_available():
         try:
@@ -177,13 +184,15 @@ def retrieve(question: str, workspace_id: str | None, repo,
                     query_text = hypothetical
             query_embedding = embeddings.embed_query(query_text)
             vector_hits = repo.search_by_embedding(
-                query_embedding, workspace_id, top_k=pool_size)
+                query_embedding, workspace_id, top_k=pool_size,
+                owner_id=owner_id)
         except RuntimeError:
             vector_hits = []
-    keyword_hits = _keyword_ranked(question, workspace_id, repo, pool_size)
+    keyword_hits = _keyword_ranked(question, workspace_id, repo,
+                                   pool_size, owner_id=owner_id)
 
     if parent_child_enabled():
-        all_chunks = repo.list_chunks(workspace_id)
+        all_chunks = repo.list_chunks(workspace_id, owner_id=owner_id)
         parents_with_children = {c.get("parent_id") for c in all_chunks
                                  if c.get("parent_id")}
         if parents_with_children:
@@ -224,7 +233,7 @@ def retrieve(question: str, workspace_id: str | None, repo,
             chunk = dict(chunk)
             parent_id = chunk.get("parent_id")
             if parent_id:
-                parent = repo.get_chunk(parent_id)
+                parent = repo.get_chunk(parent_id, owner_id=owner_id)
                 if parent:
                     chunk["context_text"] = parent["text"]
             expanded.append(chunk)

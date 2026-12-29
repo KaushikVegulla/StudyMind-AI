@@ -81,7 +81,18 @@ def test_delete_other_users_document_404():
     try:
         r = client.delete(f"/api/documents/{doc['id']}")
         assert r.status_code == 404
+        # Listing another user's documents is a 404 too, and the
+        # unscoped list must not contain the document either.
+        assert client.get(
+            f"/api/documents?workspace_id={ws}").status_code == 404
+        unscoped = client.get("/api/documents").json()
+        assert doc["id"] not in {d["id"] for d in unscoped}
+    finally:
+        app.dependency_overrides.pop(current_user_id, None)
+    # …and the document still exists for its owner.
+    app.dependency_overrides[current_user_id] = lambda: "owner-1"
+    try:
         docs = client.get(f"/api/documents?workspace_id={ws}").json()
-        assert len(docs) == 1
+        assert [d["id"] for d in docs] == [doc["id"]]
     finally:
         app.dependency_overrides.pop(current_user_id, None)

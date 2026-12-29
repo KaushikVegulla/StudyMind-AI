@@ -39,19 +39,30 @@ class MemoryRepository:
         ]:
             self.create_workspace(name, desc)
 
-    def counts(self) -> dict:
-        return {"workspaces": len(self.workspaces),
-                "documents": len(self.documents),
-                "chunks": len(self.chunks)}
+    def counts(self, owner_id: str | None = None) -> dict:
+        visible = {ws_id for ws_id, ws in self.workspaces.items()
+                   if self._visible_to(ws, owner_id)}
+        return {"workspaces": len(visible),
+                "documents": sum(1 for d in self.documents.values()
+                                 if d["workspace_id"] in visible),
+                "chunks": sum(1 for c in self.chunks.values()
+                              if c["workspace_id"] in visible)}
 
     # -- workspaces --------------------------------------------------------
     @staticmethod
     def _visible_to(ws: dict, owner_id: str | None) -> bool:
-        # Anonymous callers (owner_id None) see everything, as before
-        # accounts. A signed-in caller sees their own workspaces plus
-        # the legacy unowned ones; another user's workspace is hidden.
-        return (owner_id is None or ws.get("owner_id") is None
+        # Anonymous callers (owner_id None: no/invalid token, or
+        # accounts disabled) see ONLY legacy unowned workspaces.
+        # A signed-in caller sees their own plus the unowned ones.
+        # Another user's workspace is hidden from both — omitting
+        # the token must never widen access.
+        return (ws.get("owner_id") is None
                 or ws.get("owner_id") == owner_id)
+
+    def _workspace_visible(self, workspace_id: str,
+                           owner_id: str | None) -> bool:
+        ws = self.workspaces.get(workspace_id)
+        return ws is not None and self._visible_to(ws, owner_id)
 
     def list_workspaces(self, owner_id: str | None = None) -> list[dict]:
         return [ws for ws in self.workspaces.values()
@@ -129,12 +140,18 @@ class MemoryRepository:
         self.documents[doc_id] = doc
         return doc
 
-    def get_chunk(self, chunk_id: str) -> dict | None:
+    def get_chunk(self, chunk_id: str,
+                  owner_id: str | None = None) -> dict | None:
         chunk = self.chunks.get(chunk_id)
-        return dict(chunk) if chunk else None
+        if chunk is None or not self._workspace_visible(
+                chunk["workspace_id"], owner_id):
+            return None
+        return dict(chunk)
 
-    def list_documents(self, workspace_id: str | None = None) -> list[dict]:
-        docs = list(self.documents.values())
+    def list_documents(self, workspace_id: str | None = None,
+                       owner_id: str | None = None) -> list[dict]:
+        docs = [d for d in self.documents.values()
+                if self._workspace_visible(d["workspace_id"], owner_id)]
         if workspace_id:
             docs = [d for d in docs if d["workspace_id"] == workspace_id]
         return docs
@@ -155,8 +172,10 @@ class MemoryRepository:
                           if k[1] != document_id}
         return True
 
-    def list_chunks(self, workspace_id: str | None = None) -> list[dict]:
-        chunks = list(self.chunks.values())
+    def list_chunks(self, workspace_id: str | None = None,
+                    owner_id: str | None = None) -> list[dict]:
+        chunks = [c for c in self.chunks.values()
+                  if self._workspace_visible(c["workspace_id"], owner_id)]
         if workspace_id:
             chunks = [c for c in chunks if c["workspace_id"] == workspace_id]
         return chunks
@@ -164,8 +183,10 @@ class MemoryRepository:
     # -- vector search -------------------------------------------------------
     def search_by_embedding(self, embedding: list[float],
                             workspace_id: str | None,
-                            top_k: int = 4) -> list[dict]:
-        candidates = [dict(c) for c in self.list_chunks(workspace_id)
+                            top_k: int = 4,
+                            owner_id: str | None = None) -> list[dict]:
+        candidates = [dict(c) for c in
+                      self.list_chunks(workspace_id, owner_id=owner_id)
                       if c.get("embedding")]
         for chunk in candidates:
             chunk["similarity"] = _cosine(embedding, chunk["embedding"])
@@ -175,14 +196,15 @@ class MemoryRepository:
     # -- keyword search --------------------------------------------------------
     def search_by_keyword(self, question: str,
                           workspace_id: str | None,
-                          top_k: int = 20) -> list[dict]:
+                          top_k: int = 20,
+                          owner_id: str | None = None) -> list[dict]:
         import re
 
         from ..services.rag import _terms, keyword_score
 
         terms = _terms(question)
         hits = []
-        for chunk in self.list_chunks(workspace_id):
+        for chunk in self.list_chunks(workspace_id, owner_id=owner_id):
             score = keyword_score(terms, chunk["text"])
             if score > 0:
                 chunk = dict(chunk)
@@ -210,20 +232,26 @@ class MemoryRepository:
 
     def list_due_flashcards(self, workspace_id: str | None = None,
                             document_id: str | None = None,
-                            now: str | None = None) -> list[dict]:
+                            now: str | None = None,
+                            owner_id: str | None = None) -> list[dict]:
         from ..services.srs import now_utc
 
         cutoff = now or now_utc().isoformat()
         due = [dict(c) for c in self.flashcards.values()
-               if c["due_at"] <= cutoff
+               if self._workspace_visible(c["workspace_id"], owner_id)
+               and c["due_at"] <= cutoff
                and (workspace_id is None or c["workspace_id"] == workspace_id)
                and (document_id is None or c["document_id"] == document_id)]
         due.sort(key=lambda c: c["due_at"])
         return due
 
-    def get_flashcard(self, flashcard_id: str) -> dict | None:
+    def get_flashcard(self, flashcard_id: str,
+                      owner_id: str | None = None) -> dict | None:
         card = self.flashcards.get(flashcard_id)
-        return dict(card) if card else None
+        if card is None or not self._workspace_visible(
+                card["workspace_id"], owner_id):
+            return None
+        return dict(card)
 
     def delete_flashcard(self, flashcard_id: str,
                          owner_id: str | None = None) -> bool:
@@ -235,16 +263,21 @@ class MemoryRepository:
         del self.flashcards[flashcard_id]
         return True
 
-    def list_flashcards(self, workspace_id: str | None = None) -> list[dict]:
+    def list_flashcards(self, workspace_id: str | None = None,
+                        owner_id: str | None = None) -> list[dict]:
         cards = [dict(c) for c in self.flashcards.values()
-                 if workspace_id is None or c["workspace_id"] == workspace_id]
+                 if self._workspace_visible(c["workspace_id"], owner_id)
+                 and (workspace_id is None
+                      or c["workspace_id"] == workspace_id)]
         cards.sort(key=lambda c: c["due_at"])
         return cards
 
     def update_flashcard_review(self, flashcard_id: str,
-                                state: dict) -> dict | None:
+                                state: dict,
+                                owner_id: str | None = None) -> dict | None:
         card = self.flashcards.get(flashcard_id)
-        if card is None:
+        if card is None or not self._workspace_visible(
+                card["workspace_id"], owner_id):
             return None
         card.update({k: state[k] for k in
                      ("ease_factor", "interval_days", "repetitions",
@@ -254,16 +287,25 @@ class MemoryRepository:
 
     # -- generation cache --------------------------------------------------
     def get_generated(self, workspace_id: str, document_id: str | None,
-                      kind: str, count: int) -> dict | None:
+                      kind: str, count: int,
+                      owner_id: str | None = None) -> dict | None:
+        if not self._workspace_visible(workspace_id, owner_id):
+            return None
         payload = self.generated.get((workspace_id, document_id, kind, count))
         return dict(payload) if payload else None
 
     def save_generated(self, workspace_id: str, document_id: str | None,
-                       kind: str, count: int, payload: dict) -> None:
+                       kind: str, count: int, payload: dict,
+                       owner_id: str | None = None) -> None:
+        if not self._workspace_visible(workspace_id, owner_id):
+            return
         self.generated[(workspace_id, document_id, kind, count)] = dict(payload)
 
     def latest_generated(self, workspace_id: str,
-                         kind: str) -> dict | None:
+                         kind: str,
+                         owner_id: str | None = None) -> dict | None:
+        if not self._workspace_visible(workspace_id, owner_id):
+            return None
         # dict order is insertion order, so the last matching entry
         # is the most recently first-stored payload of this kind
         found = None

@@ -24,8 +24,9 @@ downloads, assembled only from what is actually stored:
   ``latest_generated`` — the most recently stored payload of each
   kind for the workspace.
 
-Ownership (Gap 5) matches every other router: with a verified
-token, another user's workspace is a 404 here too.
+Ownership (Gap 5) matches every other router: another user's
+workspace is a 404 here too, and for anonymous callers every owned
+workspace is.
 
 Batch 4, runner-up 4 adds a third download:
 
@@ -98,10 +99,10 @@ def export_flashcards(workspace_id: str,
                       user_id: str | None = Depends(current_user_id)):
     repo = get_repository()
     workspace = _visible_workspace(workspace_id, user_id)
-    cards = repo.list_flashcards(workspace_id)
+    cards = repo.list_flashcards(workspace_id, owner_id=user_id)
     if document_id:
         if not any(d["id"] == document_id
-                   for d in repo.list_documents(workspace_id)):
+                   for d in repo.list_documents(workspace_id, owner_id=user_id)):
             raise HTTPException(404, "Document not found in this workspace")
         cards = [c for c in cards if c["document_id"] == document_id]
     if not cards:
@@ -127,25 +128,26 @@ def export_study_pack(workspace_id: str,
              f"Exported from StudyMind on {today}. Everything below was "
              "generated from the documents in this workspace."]
 
-    documents = repo.list_documents(workspace_id)
+    documents = repo.list_documents(workspace_id, owner_id=user_id)
     if documents:
         parts += ["", "## Documents", ""]
         parts += [f"- **{d['filename']}** — {d['pages']} page(s), "
                   f"{d['chunk_count']} chunks (extractor: {d['extractor']})"
                   for d in documents]
 
-    summary = repo.latest_generated(workspace_id, "summary")
+    summary = repo.latest_generated(workspace_id, "summary",
+                                    owner_id=user_id)
     if summary and summary.get("summary"):
         parts += ["", "## Summary", "", summary["summary"]]
 
-    cards = repo.list_flashcards(workspace_id)
+    cards = repo.list_flashcards(workspace_id, owner_id=user_id)
     if cards:
         parts += ["", "## Flashcards", ""]
         for i, card in enumerate(cards, 1):
             parts += [f"**Q{i}.** {card['front']}", "",
                       f"**A{i}.** {card['back']}", ""]
 
-    quiz = repo.latest_generated(workspace_id, "quiz")
+    quiz = repo.latest_generated(workspace_id, "quiz", owner_id=user_id)
     items = quiz.get("quiz") if quiz else None
     if items:
         parts += ["## Quiz", ""]
@@ -154,7 +156,8 @@ def export_study_pack(workspace_id: str,
             parts += [f"- {option}" for option in item.get("options", [])]
             parts += [f"- **Answer:** {item['answer']}", ""]
 
-    mind_map = repo.latest_generated(workspace_id, "mind_map")
+    mind_map = repo.latest_generated(workspace_id, "mind_map",
+                                     owner_id=user_id)
     tree = mind_map.get("mind_map") if mind_map else None
     if isinstance(tree, dict) and tree.get("title"):
         parts += ["## Mind map", ""]
@@ -172,16 +175,17 @@ def export_audio_overview(workspace_id: str,
     repo = get_repository()
     workspace = _visible_workspace(workspace_id, user_id)
     if document_id and not any(d["id"] == document_id
-                                for d in repo.list_documents(workspace_id)):
+                                for d in repo.list_documents(workspace_id, owner_id=user_id)):
         raise HTTPException(404, "Document not found in this workspace")
     # The generate route caches by count; the app always generates
     # with the default count, and a script stored under any other
     # count is found via latest_generated — accepted only when its
     # recorded scope matches this request exactly.
     stored = repo.get_generated(workspace_id, document_id,
-                                "audio_overview", 5)
+                                "audio_overview", 5, owner_id=user_id)
     if stored is None:
-        latest = repo.latest_generated(workspace_id, "audio_overview")
+        latest = repo.latest_generated(workspace_id, "audio_overview",
+                                       owner_id=user_id)
         if latest and latest.get("document_id") == document_id:
             stored = latest
     script = (stored or {}).get("script")

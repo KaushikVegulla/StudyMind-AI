@@ -49,8 +49,8 @@ class WorkspacePatch(BaseModel):
 
 # The user_id dependency is the verified Supabase caller, or None
 # when accounts are off / the request is anonymous — in which case
-# every call below behaves exactly as it did before accounts existed
-# (services/auth.py documents the rules).
+# only unowned (legacy/seeded) workspaces are visible; owned ones
+# answer 404 (services/auth.py documents the rules).
 
 @router.get("")
 def list_workspaces(user_id: str | None = Depends(current_user_id)):

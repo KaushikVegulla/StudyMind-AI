@@ -53,8 +53,14 @@ class PostgresRepository:
             cur.execute(sql)
 
     def seed_if_empty(self) -> None:
-        if self.list_workspaces():
-            return
+        # Global existence check, deliberately NOT list_workspaces():
+        # that is owner-scoped (anonymous sees only unowned rows), so
+        # a database holding only signed-in users' workspaces would
+        # look "empty" and re-seed the demo subjects.
+        with self._conn.cursor() as cur:
+            cur.execute("select exists(select 1 from workspaces) as any_ws")
+            if cur.fetchone()["any_ws"]:
+                return
         for name, desc in [
             ("Data Structures", "Data Structures with Competitive Coding - Sem 3"),
             ("Databases", "Relational and Distributed Databases - Sem 3"),
@@ -62,21 +68,31 @@ class PostgresRepository:
         ]:
             self.create_workspace(name, desc)
 
-    def counts(self) -> dict:
+    def counts(self, owner_id: str | None = None) -> dict:
+        # Scoped to workspaces visible to the caller, like every
+        # other read — global totals would leak other tenants'
+        # activity through analytics/health.
+        predicate, params = self._owner_predicate(owner_id, alias="w")
         with self._conn.cursor() as cur:
             cur.execute(
-                "select (select count(*) from workspaces) as workspaces, "
-                "(select count(*) from documents) as documents, "
-                "(select count(*) from chunks) as chunks"
+                "select (select count(*) from workspaces w "
+                f"where {predicate}) as workspaces, "
+                "(select count(*) from documents d "
+                "join workspaces w on w.id = d.workspace_id "
+                f"where {predicate}) as documents, "
+                "(select count(*) from chunks c "
+                "join workspaces w on w.id = c.workspace_id "
+                f"where {predicate}) as chunks",
+                params * 3,
             )
             return dict(cur.fetchone())
 
     # -- workspaces ------------------------------------------------------------
-    # Ownership (Batch 4 Gap 5): with a verified caller (owner_id
-    # given), the SQL predicate `(owner_id is null or owner_id = %s)`
-    # keeps legacy unowned rows visible to everyone while hiding
-    # other users' workspaces; without one, no predicate is added
-    # and behaviour is exactly the pre-accounts behaviour.
+    # Ownership (Batch 4 Gap 5): _owner_predicate is applied on
+    # EVERY workspace-scoped query. A verified caller sees their own
+    # plus legacy unowned rows; anonymous (owner_id None: no/invalid
+    # token, or accounts disabled) sees ONLY unowned rows. There is
+    # no code path where omitting the token drops the predicate.
     # exam_date is cast to text so it round-trips as the plain
     # "YYYY-MM-DD" string the API uses everywhere; read raw, psycopg
     # would hand back a datetime.date and the JSON shape would differ
@@ -84,13 +100,22 @@ class PostgresRepository:
     _WORKSPACE_COLUMNS = ("id::text, name, description, owner_id::text, "
                           "exam_date::text")
 
+    @staticmethod
+    def _owner_predicate(owner_id: str | None,
+                         alias: str = "") -> tuple[str, tuple]:
+        """SQL fragment + params restricting workspaces to those
+        visible to ``owner_id``. Anonymous (None) matches only
+        ``owner_id IS NULL``; a signed-in caller matches unowned
+        plus their own. ``alias`` qualifies the column for joins."""
+        column = f"{alias}.owner_id" if alias else "owner_id"
+        if owner_id is None:
+            return f"{column} is null", ()
+        return f"({column} is null or {column} = %s)", (owner_id,)
+
     def list_workspaces(self, owner_id: str | None = None) -> list[dict]:
-        sql = f"select {self._WORKSPACE_COLUMNS} from workspaces"
-        params: tuple = ()
-        if owner_id is not None:
-            sql += " where owner_id is null or owner_id = %s"
-            params = (owner_id,)
-        sql += " order by created_at"
+        predicate, params = self._owner_predicate(owner_id)
+        sql = (f"select {self._WORKSPACE_COLUMNS} from workspaces "
+               f"where {predicate} order by created_at")
         with self._conn.cursor() as cur:
             cur.execute(sql, params)
             return [dict(r) for r in cur.fetchall()]
@@ -116,12 +141,12 @@ class PostgresRepository:
         if not updates:
             return self.get_workspace(workspace_id, owner_id)
         assignments = ", ".join(f"{key} = %s" for key in updates)
-        sql = (f"update workspaces set {assignments} where id = %s")
-        params: tuple = (*updates.values(), workspace_id)
-        if owner_id is not None:
-            sql += " and (owner_id is null or owner_id = %s)"
-            params = (*params, owner_id)
-        sql += f" returning {self._WORKSPACE_COLUMNS}"
+        predicate, predicate_params = self._owner_predicate(owner_id)
+        sql = (f"update workspaces set {assignments} "
+               f"where id = %s and {predicate} "
+               f"returning {self._WORKSPACE_COLUMNS}")
+        params: tuple = (*updates.values(), workspace_id,
+                         *predicate_params)
         with self._conn.cursor() as cur:
             cur.execute(sql, params)
             row = cur.fetchone()
@@ -129,12 +154,10 @@ class PostgresRepository:
 
     def get_workspace(self, workspace_id: str,
                       owner_id: str | None = None) -> dict | None:
+        predicate, predicate_params = self._owner_predicate(owner_id)
         sql = (f"select {self._WORKSPACE_COLUMNS} from workspaces "
-               "where id = %s")
-        params: tuple = (workspace_id,)
-        if owner_id is not None:
-            sql += " and (owner_id is null or owner_id = %s)"
-            params = (workspace_id, owner_id)
+               f"where id = %s and {predicate}")
+        params: tuple = (workspace_id, *predicate_params)
         with self._conn.cursor() as cur:
             cur.execute(sql, params)
             row = cur.fetchone()
@@ -142,11 +165,9 @@ class PostgresRepository:
 
     def delete_workspace(self, workspace_id: str,
                          owner_id: str | None = None) -> bool:
-        sql = "delete from workspaces where id = %s"
-        params: tuple = (workspace_id,)
-        if owner_id is not None:
-            sql += " and (owner_id is null or owner_id = %s)"
-            params = (workspace_id, owner_id)
+        predicate, predicate_params = self._owner_predicate(owner_id)
+        sql = f"delete from workspaces where id = %s and {predicate}"
+        params: tuple = (workspace_id, *predicate_params)
         with self._conn.cursor() as cur:
             cur.execute(sql, params)
             return cur.rowcount > 0
@@ -189,41 +210,41 @@ class PostgresRepository:
                 "chunk_count": len(chunks), "extractor": extractor,
                 "pages_needing_ocr": pages_needing_ocr}
 
-    def list_documents(self, workspace_id: str | None = None) -> list[dict]:
+    def list_documents(self, workspace_id: str | None = None,
+                       owner_id: str | None = None) -> list[dict]:
+        predicate, params = self._owner_predicate(owner_id, alias="w")
+        sql = ("select d.id::text, d.workspace_id::text, d.filename, "
+               "d.pages, coalesce(d.extractor, 'pypdf') as extractor, "
+               "coalesce(d.pages_needing_ocr, 0) as "
+               "pages_needing_ocr, (select count(*) from chunks c "
+               "where c.document_id = d.id) as chunk_count "
+               "from documents d "
+               "join workspaces w on w.id = d.workspace_id "
+               f"where {predicate}")
+        params = list(params)
+        if workspace_id:
+            sql += " and d.workspace_id = %s"
+            params.append(workspace_id)
+        sql += " order by d.created_at"
         with self._conn.cursor() as cur:
-            if workspace_id:
-                cur.execute(
-                    "select d.id::text, d.workspace_id::text, d.filename, "
-                    "d.pages, coalesce(d.extractor, 'pypdf') as extractor, "
-                    "coalesce(d.pages_needing_ocr, 0) as "
-                    "pages_needing_ocr, (select count(*) from chunks c "
-                    "where c.document_id = d.id) as chunk_count "
-                    "from documents d where d.workspace_id = %s "
-                    "order by d.created_at", (workspace_id,))
-            else:
-                cur.execute(
-                    "select d.id::text, d.workspace_id::text, d.filename, "
-                    "d.pages, coalesce(d.extractor, 'pypdf') as extractor, "
-                    "coalesce(d.pages_needing_ocr, 0) as "
-                    "pages_needing_ocr, (select count(*) from chunks c "
-                    "where c.document_id = d.id) as chunk_count "
-                    "from documents d order by d.created_at")
+            cur.execute(sql, params)
             return [dict(r) for r in cur.fetchall()]
 
     def delete_document(self, document_id: str,
                         owner_id: str | None = None) -> bool:
         # Chunks, generated items and flashcards reference the
         # document with ON DELETE CASCADE, so one delete clears all
-        # of them.
+        # of them. The ownership check runs for anonymous callers
+        # too (unowned workspaces only) — never skipped.
+        predicate, params = self._owner_predicate(owner_id, alias="w")
         with self._conn.cursor() as cur:
-            if owner_id is not None:
-                cur.execute(
-                    "select d.id from documents d join workspaces w "
-                    "on w.id = d.workspace_id where d.id = %s and "
-                    "(w.owner_id is null or w.owner_id = %s)",
-                    (document_id, owner_id))
-                if cur.fetchone() is None:
-                    return False
+            cur.execute(
+                "select d.id from documents d join workspaces w "
+                "on w.id = d.workspace_id where d.id = %s and "
+                f"{predicate}",
+                (document_id, *params))
+            if cur.fetchone() is None:
+                return False
             cur.execute("delete from documents where id = %s",
                         (document_id,))
             return cur.rowcount > 0
@@ -242,102 +263,94 @@ class PostgresRepository:
             row["embedding"] = json.loads(emb)
         return row
 
-    def list_chunks(self, workspace_id: str | None = None) -> list[dict]:
+    def list_chunks(self, workspace_id: str | None = None,
+                    owner_id: str | None = None) -> list[dict]:
+        predicate, params = self._owner_predicate(owner_id, alias="w")
+        sql = (f"select {self._CHUNK_COLUMNS}, "
+               "c.embedding::text as embedding "
+               "from chunks c join documents d on d.id = c.document_id "
+               "join workspaces w on w.id = c.workspace_id "
+               f"where {predicate}")
+        params = list(params)
+        if workspace_id:
+            sql += " and c.workspace_id = %s"
+            params.append(workspace_id)
+        sql += " order by c.page, c.chunk_index"
         with self._conn.cursor() as cur:
-            base = (f"select {self._CHUNK_COLUMNS}, "
-                    "c.embedding::text as embedding "
-                    "from chunks c join documents d on d.id = c.document_id ")
-            if workspace_id:
-                cur.execute(base + "where c.workspace_id = %s "
-                                   "order by c.page, c.chunk_index",
-                            (workspace_id,))
-            else:
-                cur.execute(base + "order by c.page, c.chunk_index")
+            cur.execute(sql, params)
             return [self._chunk_row(r) for r in cur.fetchall()]
 
-    def get_chunk(self, chunk_id: str) -> dict | None:
+    def get_chunk(self, chunk_id: str,
+                  owner_id: str | None = None) -> dict | None:
+        predicate, params = self._owner_predicate(owner_id, alias="w")
         with self._conn.cursor() as cur:
             cur.execute(
                 f"select {self._CHUNK_COLUMNS}, "
                 "c.embedding::text as embedding "
                 "from chunks c join documents d on d.id = c.document_id "
-                "where c.id = %s", (chunk_id,))
+                "join workspaces w on w.id = c.workspace_id "
+                f"where c.id = %s and {predicate}",
+                (chunk_id, *params))
             row = cur.fetchone()
             return self._chunk_row(row) if row else None
 
     # -- vector search -------------------------------------------------------------
     def search_by_embedding(self, embedding: list[float],
                             workspace_id: str | None,
-                            top_k: int = 4) -> list[dict]:
+                            top_k: int = 4,
+                            owner_id: str | None = None) -> list[dict]:
         literal = _vector_literal(embedding)
+        predicate, predicate_params = self._owner_predicate(
+            owner_id, alias="w")
+        sql = ("select c.id::text, c.document_id::text, "
+               "c.workspace_id::text, d.filename, c.page, "
+               "c.chunk_index as index, c.text, "
+               "coalesce(c.section, '') as section, "
+               "c.parent_id::text as parent_id, "
+               "1 - (c.embedding <=> %s::vector) as similarity "
+               "from chunks c join documents d on d.id = c.document_id "
+               "join workspaces w on w.id = c.workspace_id "
+               f"where {predicate} and c.embedding is not null")
+        params: list = [literal, *predicate_params]
+        if workspace_id:
+            sql += " and c.workspace_id = %s"
+            params.append(workspace_id)
+        sql += " order by c.embedding <=> %s::vector limit %s"
+        params += [literal, top_k]
         with self._conn.cursor() as cur:
-            if workspace_id:
-                cur.execute(
-                    "select c.id::text, c.document_id::text, "
-                    "c.workspace_id::text, d.filename, c.page, "
-                    "c.chunk_index as index, c.text, "
-                    "coalesce(c.section, '') as section, "
-                    "c.parent_id::text as parent_id, "
-                    "1 - (c.embedding <=> %s::vector) as similarity "
-                    "from chunks c join documents d on d.id = c.document_id "
-                    "where c.workspace_id = %s and c.embedding is not null "
-                    "order by c.embedding <=> %s::vector limit %s",
-                    (literal, workspace_id, literal, top_k),
-                )
-            else:
-                cur.execute(
-                    "select c.id::text, c.document_id::text, "
-                    "c.workspace_id::text, d.filename, c.page, "
-                    "c.chunk_index as index, c.text, "
-                    "coalesce(c.section, '') as section, "
-                    "c.parent_id::text as parent_id, "
-                    "1 - (c.embedding <=> %s::vector) as similarity "
-                    "from chunks c join documents d on d.id = c.document_id "
-                    "where c.embedding is not null "
-                    "order by c.embedding <=> %s::vector limit %s",
-                    (literal, literal, top_k),
-                )
+            cur.execute(sql, params)
             return [dict(r) for r in cur.fetchall()]
 
     # -- keyword search ----------------------------------------------------
     def search_by_keyword(self, question: str,
                           workspace_id: str | None,
-                          top_k: int = 20) -> list[dict]:
+                          top_k: int = 20,
+                          owner_id: str | None = None) -> list[dict]:
         """Full-text ranking with tsvector and ts_rank. The GIN index in
         supabase/schema.sql makes this fast. Used as the keyword pool
         for hybrid RRF fusion in services/rag.py."""
+        predicate, predicate_params = self._owner_predicate(
+            owner_id, alias="w")
+        sql = ("select c.id::text, c.document_id::text, "
+               "c.workspace_id::text, d.filename, c.page, "
+               "c.chunk_index as index, c.text, "
+               "coalesce(c.section, '') as section, "
+               "c.parent_id::text as parent_id, "
+               "ts_rank(to_tsvector('english', c.text), "
+               "plainto_tsquery('english', %s)) as keyword_score "
+               "from chunks c join documents d on d.id = c.document_id "
+               "join workspaces w on w.id = c.workspace_id "
+               f"where {predicate} and "
+               "to_tsvector('english', c.text) @@ "
+               "plainto_tsquery('english', %s)")
+        params: list = [question, *predicate_params, question]
+        if workspace_id:
+            sql += " and c.workspace_id = %s"
+            params.append(workspace_id)
+        sql += " order by keyword_score desc limit %s"
+        params.append(top_k)
         with self._conn.cursor() as cur:
-            if workspace_id:
-                cur.execute(
-                    "select c.id::text, c.document_id::text, "
-                    "c.workspace_id::text, d.filename, c.page, "
-                    "c.chunk_index as index, c.text, "
-                    "coalesce(c.section, '') as section, "
-                    "c.parent_id::text as parent_id, "
-                    "ts_rank(to_tsvector('english', c.text), "
-                    "plainto_tsquery('english', %s)) as keyword_score "
-                    "from chunks c join documents d on d.id = c.document_id "
-                    "where c.workspace_id = %s and "
-                    "to_tsvector('english', c.text) @@ "
-                    "plainto_tsquery('english', %s) "
-                    "order by keyword_score desc limit %s",
-                    (question, workspace_id, question, top_k),
-                )
-            else:
-                cur.execute(
-                    "select c.id::text, c.document_id::text, "
-                    "c.workspace_id::text, d.filename, c.page, "
-                    "c.chunk_index as index, c.text, "
-                    "coalesce(c.section, '') as section, "
-                    "c.parent_id::text as parent_id, "
-                    "ts_rank(to_tsvector('english', c.text), "
-                    "plainto_tsquery('english', %s)) as keyword_score "
-                    "from chunks c join documents d on d.id = c.document_id "
-                    "where to_tsvector('english', c.text) @@ "
-                    "plainto_tsquery('english', %s) "
-                    "order by keyword_score desc limit %s",
-                    (question, question, top_k),
-                )
+            cur.execute(sql, params)
             rows = []
             for r in cur.fetchall():
                 row = dict(r)
@@ -350,6 +363,15 @@ class PostgresRepository:
         "id::text, workspace_id::text, document_id::text, front, back, "
         "ease_factor, interval_days, repetitions, due_at, "
         "fsrs_stability, fsrs_difficulty, last_review_at")
+
+    @staticmethod
+    def _flashcard_columns(alias: str = "") -> str:
+        """_FLASHCARD_COLUMNS qualified with a table alias, for joins
+        against workspaces (where bare ``id`` would be ambiguous)."""
+        prefix = f"{alias}." if alias else ""
+        return ", ".join(
+            f"{prefix}{column.strip()}"
+            for column in PostgresRepository._FLASHCARD_COLUMNS.split(","))
 
     @staticmethod
     def _flashcard_row(row: dict) -> dict:
@@ -387,102 +409,140 @@ class PostgresRepository:
 
     def list_due_flashcards(self, workspace_id: str | None = None,
                             document_id: str | None = None,
-                            now: str | None = None) -> list[dict]:
+                            now: str | None = None,
+                            owner_id: str | None = None) -> list[dict]:
         from ..services.srs import now_utc
 
         cutoff = now or now_utc().isoformat()
-        sql = (f"select {self._FLASHCARD_COLUMNS} from flashcards "
-               "where due_at <= %s")
-        params: list = [cutoff]
+        predicate, predicate_params = self._owner_predicate(
+            owner_id, alias="w")
+        sql = (f"select {self._flashcard_columns('f')} "
+               "from flashcards f "
+               "join workspaces w on w.id = f.workspace_id "
+               f"where {predicate} and f.due_at <= %s")
+        params: list = [*predicate_params, cutoff]
         if workspace_id:
-            sql += " and workspace_id = %s"
+            sql += " and f.workspace_id = %s"
             params.append(workspace_id)
         if document_id:
-            sql += " and document_id = %s"
+            sql += " and f.document_id = %s"
             params.append(document_id)
-        sql += " order by due_at"
+        sql += " order by f.due_at"
         with self._conn.cursor() as cur:
             cur.execute(sql, params)
             return [self._flashcard_row(r) for r in cur.fetchall()]
 
-    def get_flashcard(self, flashcard_id: str) -> dict | None:
+    def get_flashcard(self, flashcard_id: str,
+                      owner_id: str | None = None) -> dict | None:
+        predicate, params = self._owner_predicate(owner_id, alias="w")
         with self._conn.cursor() as cur:
             cur.execute(
-                f"select {self._FLASHCARD_COLUMNS} from flashcards "
-                "where id = %s", (flashcard_id,))
+                f"select {self._flashcard_columns('f')} "
+                "from flashcards f "
+                "join workspaces w on w.id = f.workspace_id "
+                f"where f.id = %s and {predicate}",
+                (flashcard_id, *params))
             row = cur.fetchone()
             return self._flashcard_row(row) if row else None
 
     def delete_flashcard(self, flashcard_id: str,
                          owner_id: str | None = None) -> bool:
+        # Ownership check runs for anonymous callers too (unowned
+        # workspaces only) — never skipped.
+        predicate, params = self._owner_predicate(owner_id, alias="w")
         with self._conn.cursor() as cur:
-            if owner_id is not None:
-                cur.execute(
-                    "select f.id from flashcards f join workspaces w "
-                    "on w.id = f.workspace_id where f.id = %s and "
-                    "(w.owner_id is null or w.owner_id = %s)",
-                    (flashcard_id, owner_id))
-                if cur.fetchone() is None:
-                    return False
+            cur.execute(
+                "select f.id from flashcards f join workspaces w "
+                "on w.id = f.workspace_id where f.id = %s and "
+                f"{predicate}",
+                (flashcard_id, *params))
+            if cur.fetchone() is None:
+                return False
             cur.execute("delete from flashcards where id = %s",
                         (flashcard_id,))
             return cur.rowcount > 0
 
-    def list_flashcards(self, workspace_id: str | None = None) -> list[dict]:
-        sql = f"select {self._FLASHCARD_COLUMNS} from flashcards"
-        params: list = []
+    def list_flashcards(self, workspace_id: str | None = None,
+                        owner_id: str | None = None) -> list[dict]:
+        predicate, predicate_params = self._owner_predicate(
+            owner_id, alias="w")
+        sql = (f"select {self._flashcard_columns('f')} "
+               "from flashcards f "
+               "join workspaces w on w.id = f.workspace_id "
+               f"where {predicate}")
+        params: list = list(predicate_params)
         if workspace_id:
-            sql += " where workspace_id = %s"
+            sql += " and f.workspace_id = %s"
             params.append(workspace_id)
-        sql += " order by due_at"
+        sql += " order by f.due_at"
         with self._conn.cursor() as cur:
             cur.execute(sql, params)
             return [self._flashcard_row(r) for r in cur.fetchall()]
 
     def update_flashcard_review(self, flashcard_id: str,
-                                state: dict) -> dict | None:
+                                state: dict,
+                                owner_id: str | None = None) -> dict | None:
+        predicate, predicate_params = self._owner_predicate(
+            owner_id, alias="w")
         with self._conn.cursor() as cur:
             cur.execute(
-                "update flashcards set ease_factor = %s, "
+                "update flashcards as f set ease_factor = %s, "
                 "interval_days = %s, repetitions = %s, due_at = %s, "
                 "fsrs_stability = %s, fsrs_difficulty = %s, "
                 "last_review_at = %s "
-                f"where id = %s returning {self._FLASHCARD_COLUMNS}",
+                "from workspaces w "
+                "where f.id = %s and w.id = f.workspace_id "
+                f"and {predicate} "
+                f"returning {self._flashcard_columns('f')}",
                 (state["ease_factor"], state["interval_days"],
                  state["repetitions"], state["due_at"],
                  state.get("fsrs_stability"), state.get("fsrs_difficulty"),
-                 state.get("last_review_at"), flashcard_id),
+                 state.get("last_review_at"), flashcard_id,
+                 *predicate_params),
             )
             row = cur.fetchone()
             return self._flashcard_row(row) if row else None
 
     # -- generation cache --------------------------------------------------
     def get_generated(self, workspace_id: str, document_id: str | None,
-                      kind: str, count: int) -> dict | None:
+                      kind: str, count: int,
+                      owner_id: str | None = None) -> dict | None:
+        predicate, params = self._owner_predicate(owner_id, alias="w")
         with self._conn.cursor() as cur:
             cur.execute(
-                "select content from generated_items where "
-                "workspace_id = %s and document_id is not distinct from %s "
-                "and kind = %s and item_count = %s",
-                (workspace_id, document_id, kind, count),
+                "select g.content from generated_items g "
+                "join workspaces w on w.id = g.workspace_id "
+                f"where {predicate} and g.workspace_id = %s "
+                "and g.document_id is not distinct from %s "
+                "and g.kind = %s and g.item_count = %s",
+                (*params, workspace_id, document_id, kind, count),
             )
             row = cur.fetchone()
             return dict(row["content"]) if row else None
 
     def latest_generated(self, workspace_id: str,
-                         kind: str) -> dict | None:
+                         kind: str,
+                         owner_id: str | None = None) -> dict | None:
+        predicate, params = self._owner_predicate(owner_id, alias="w")
         with self._conn.cursor() as cur:
             cur.execute(
-                "select content from generated_items where "
-                "workspace_id = %s and kind = %s "
-                "order by created_at desc limit 1",
-                (workspace_id, kind),
+                "select g.content from generated_items g "
+                "join workspaces w on w.id = g.workspace_id "
+                f"where {predicate} and g.workspace_id = %s "
+                "and g.kind = %s "
+                "order by g.created_at desc limit 1",
+                (*params, workspace_id, kind),
             )
             row = cur.fetchone()
             return dict(row["content"]) if row else None
 
     def save_generated(self, workspace_id: str, document_id: str | None,
-                       kind: str, count: int, payload: dict) -> None:
+                       kind: str, count: int, payload: dict,
+                       owner_id: str | None = None) -> None:
+        # Refuse to write into a workspace the caller cannot see
+        # (routers gate this too; defence in depth).
+        if self.get_workspace(workspace_id, owner_id=owner_id) is None:
+            return
         with self._conn.cursor() as cur:
             cur.execute(
                 "delete from generated_items where workspace_id = %s and "
