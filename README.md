@@ -274,10 +274,13 @@ npm run dev
 # app: http://localhost:5173 (proxies /api to the backend)
 ```
 
-Copy `.env.example` to `.env`. The app runs with **no keys at all**: with no
-`DATABASE_URL` it uses the in-memory repository, and the LLM layer reports
-itself as not configured instead of faking answers. Set `DATABASE_URL` to a
-Supabase Postgres connection string and the backend applies
+Copy `.env.example` to `.env`. Subjects belong to a signed-in account, so
+interactive use needs Supabase Auth configured (`SUPABASE_URL` on the
+backend, `VITE_SUPABASE_URL` + `VITE_SUPABASE_ANON_KEY` on the frontend);
+without it the app shows only the sign-in shell and no subject data. With
+no `DATABASE_URL` the backend uses the in-memory repository, and the LLM
+layer reports itself as not configured instead of faking answers. Set
+`DATABASE_URL` to a Supabase Postgres connection string and the backend applies
 `supabase/schema.sql` itself on first run and switches to pgvector storage
 and search — no code change.
 
@@ -287,7 +290,7 @@ and search — no code change.
 
 ```bash
 pip install -r backend/requirements.txt pytest
-python -m pytest backend/tests -q   # 236 passed, 2 skipped
+python -m pytest backend/tests -q   # 237 passed, 2 skipped
 ```
 
 CI (`.github/workflows/ci.yml`) runs the backend suite, the eval harness in

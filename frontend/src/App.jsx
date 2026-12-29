@@ -140,6 +140,17 @@ export default function App() {
   }), []);
 
   useEffect(() => {
+    // Signed-out visitors get the sign-in shell instantly: no
+    // workspace fetch, so a slow cold start never leaves them
+    // staring at a loading or error state for subjects they
+    // cannot see anyway.
+    if (!session) {
+      setWorkspaces([]);
+      setActive(null);
+      setWsError(false);
+      setWsLoaded(true);
+      return undefined;
+    }
     let cancelled = false;
     getWorkspaces()
       .then((ws) => {
