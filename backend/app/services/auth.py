@@ -1,7 +1,8 @@
 """Optional Supabase accounts (Batch 4, Gap 5).
 
-StudyMind works fully anonymously by default — that stays true. When
-the operator sets ``SUPABASE_URL`` (the StudyMind Supabase project),
+StudyMind works anonymously against the legacy unowned (seeded/demo)
+workspaces by default. When the operator sets ``SUPABASE_URL`` (the
+StudyMind Supabase project),
 the API additionally *accepts* a Supabase-issued access token in the
 ``Authorization: Bearer …`` header:
 
@@ -14,8 +15,11 @@ the API additionally *accepts* a Supabase-issued access token in the
   plus the legacy unowned ones, and another user's workspace answers
   404 to them.
 - No header, an unverifiable header, an expired token, or no
-  ``SUPABASE_URL`` at all all mean "anonymous" — exactly the
-  pre-accounts behaviour. Verification failure is never an API error.
+  ``SUPABASE_URL`` at all all mean "anonymous" (``owner_id`` is
+  None). Anonymous callers may access only unowned workspaces
+  (``owner_id IS NULL``) — never a signed-in user's private
+  workspace. Omitting or invalidating the token must not widen
+  access. Verification failure is never an API error.
 
 There is no password handling here: sign-in happens directly
 between the browser and Supabase Auth (frontend/src/auth.js); this
@@ -115,7 +119,8 @@ def verify_access_token(token: str) -> str | None:
 
 def current_user_id(request: Request) -> str | None:
     """FastAPI dependency: the verified caller's user id, or None
-    for anonymous requests (the default, pre-accounts behaviour)."""
+    for anonymous requests. None scopes access to unowned
+    workspaces only (see the module docstring)."""
     if not auth_enabled():
         return None
     header = request.headers.get("authorization") or ""

@@ -27,13 +27,17 @@ def overview(workspace_id: str | None = None,
         if not ws:
             raise HTTPException(404, "Workspace not found")
         totals = {"workspaces": 1,
-                  "documents": len(repo.list_documents(workspace_id)),
-                  "chunks": len(repo.list_chunks(workspace_id))}
+                  "documents": len(repo.list_documents(
+                      workspace_id, owner_id=user_id)),
+                  "chunks": len(repo.list_chunks(
+                      workspace_id, owner_id=user_id))}
         # The exam countdown belongs to one subject: only the scoped
         # overview carries the workspace's exam date (Runner-up 5).
         exam_date = ws.get("exam_date")
     else:
-        totals = repo.counts()
+        # Visible-only totals: global counts would leak other
+        # tenants' documents/chunks into an unscoped overview.
+        totals = repo.counts(owner_id=user_id)
     return analytics.compute_overview(
-        totals, repo.list_flashcards(workspace_id),
+        totals, repo.list_flashcards(workspace_id, owner_id=user_id),
         workspace_id=workspace_id, exam_date=exam_date)

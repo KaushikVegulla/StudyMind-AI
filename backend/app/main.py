@@ -4,11 +4,12 @@ import json
 import os
 
 from dotenv import load_dotenv
-from fastapi import FastAPI
+from fastapi import Depends, FastAPI
 from fastapi.middleware.cors import CORSMiddleware
 
 from .repositories import get_repository
 from .routers import analytics, chat, documents, export, generate, workspaces
+from .services.auth import current_user_id
 from .services.rate_limit import RateLimiter
 
 load_dotenv()
@@ -121,7 +122,7 @@ app.include_router(export.router, prefix="/api")
 
 
 @app.get("/health")
-def health():
+def health(user_id: str | None = Depends(current_user_id)):
     from .services.embeddings import active_embedder_name
     from .services.llm import configured_provider
 
@@ -131,4 +132,6 @@ def health():
             "persistence": repo.name,
             "embeddings": embedder if embedder else "not_installed",
             "llm_provider": configured_provider() or "not_configured",
-            **repo.counts()}
+            # Counts are scoped to the caller (anonymous = unowned
+            # only) so health cannot leak other tenants' totals.
+            **repo.counts(owner_id=user_id)}

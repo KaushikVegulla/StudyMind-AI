@@ -56,10 +56,10 @@ class ReviewIn(BaseModel):
 
 def _require_visible_workspace(workspace_id: str,
                                user_id: str | None) -> None:
-    """404 unless the workspace exists *for this caller* — with a
-    verified token, another user's workspace is not visible (the
-    generation cache is checked after this, so cached payloads
-    cannot leak across owners either)."""
+    """404 unless the workspace exists *for this caller* — another
+    user's workspace is not visible, and for anonymous callers no
+    owned workspace is (the generation cache is checked after this,
+    so cached payloads cannot leak across owners either)."""
     if not get_repository().get_workspace(workspace_id, owner_id=user_id):
         raise HTTPException(404, "Workspace not found")
 
@@ -71,10 +71,12 @@ def _chunks_for(body: GenerateIn, user_id: str | None = None) -> list[dict]:
     # Parent chunks that have children are represented by their
     # children here too, so generation never sees the same passage
     # twice (parent-child retrieval, services/rag.py).
-    chunks = rag.searchable_only(repo.list_chunks(body.workspace_id))
+    chunks = rag.searchable_only(
+        repo.list_chunks(body.workspace_id, owner_id=user_id))
     if body.document_id:
         if not any(d["id"] == body.document_id
-                   for d in repo.list_documents(body.workspace_id)):
+                   for d in repo.list_documents(body.workspace_id,
+                                                owner_id=user_id)):
             raise HTTPException(404, "Document not found in this workspace")
         chunks = [c for c in chunks if c["document_id"] == body.document_id]
     if not chunks:
@@ -82,16 +84,20 @@ def _chunks_for(body: GenerateIn, user_id: str | None = None) -> list[dict]:
     return sorted(chunks, key=lambda c: (c["page"], c["index"]))
 
 
-def _cached(body: GenerateIn, kind: str) -> dict | None:
+def _cached(body: GenerateIn, kind: str,
+            user_id: str | None = None) -> dict | None:
     if body.force:
         return None
     return get_repository().get_generated(
-        body.workspace_id, body.document_id, kind, body.count)
+        body.workspace_id, body.document_id, kind, body.count,
+        owner_id=user_id)
 
 
-def _store(body: GenerateIn, kind: str, payload: dict) -> dict:
+def _store(body: GenerateIn, kind: str, payload: dict,
+           user_id: str | None = None) -> dict:
     get_repository().save_generated(
-        body.workspace_id, body.document_id, kind, body.count, payload)
+        body.workspace_id, body.document_id, kind, body.count, payload,
+        owner_id=user_id)
     return {**payload, "cached": False}
 
 
@@ -129,7 +135,7 @@ def _sentences(chunks: list[dict]) -> list[str]:
 def summary(body: GenerateIn,
             user_id: str | None = Depends(current_user_id)):
     _require_visible_workspace(body.workspace_id, user_id)
-    cached = _cached(body, "summary")
+    cached = _cached(body, "summary", user_id)
     if cached is not None:
         return {**cached, "cached": True}
     chunks = _chunks_for(body, user_id)
@@ -142,18 +148,20 @@ def summary(body: GenerateIn,
         if text:
             return _store(body, "summary",
                           {"summary": text, "mode": "llm",
-                           "sources": sorted({c["page"] for c in chunks})})
+                           "sources": sorted({c["page"] for c in chunks})},
+                          user_id)
     text = " ".join(c["text"] for c in chunks[:3])
     return _store(body, "summary",
                   {"summary": text[:1200], "mode": "extractive_scaffold",
-                   "sources": sorted({c["page"] for c in chunks[:3]})})
+                   "sources": sorted({c["page"] for c in chunks[:3]})},
+                  user_id)
 
 
 @router.post("/flashcards")
 def flashcards(body: GenerateIn,
                user_id: str | None = Depends(current_user_id)):
     _require_visible_workspace(body.workspace_id, user_id)
-    cached = _cached(body, "flashcards")
+    cached = _cached(body, "flashcards", user_id)
     if cached is not None:
         return {**cached, "cached": True}
     chunks = _chunks_for(body, user_id)
@@ -178,7 +186,8 @@ def flashcards(body: GenerateIn,
                  for s in _sentences(chunks)[: body.count]]
     saved = get_repository().save_flashcards(
         body.workspace_id, body.document_id, cards)
-    return _store(body, "flashcards", {"flashcards": saved, "mode": mode})
+    return _store(body, "flashcards", {"flashcards": saved, "mode": mode},
+                  user_id)
 
 
 @router.get("/flashcards")
@@ -188,7 +197,7 @@ def list_flashcards(workspace_id: str | None = None,
     if workspace_id and not repo.get_workspace(workspace_id,
                                                owner_id=user_id):
         raise HTTPException(404, "Workspace not found")
-    cards = repo.list_flashcards(workspace_id)
+    cards = repo.list_flashcards(workspace_id, owner_id=user_id)
     return {"flashcards": cards, "count": len(cards)}
 
 
@@ -200,7 +209,8 @@ def due_flashcards(workspace_id: str | None = None,
     if workspace_id and not repo.get_workspace(workspace_id,
                                                owner_id=user_id):
         raise HTTPException(404, "Workspace not found")
-    due = repo.list_due_flashcards(workspace_id, document_id)
+    due = repo.list_due_flashcards(workspace_id, document_id,
+                                   owner_id=user_id)
     return {"flashcards": due, "count": len(due)}
 
 
@@ -208,14 +218,17 @@ def due_flashcards(workspace_id: str | None = None,
 def review_flashcard(body: ReviewIn,
                      user_id: str | None = Depends(current_user_id)):
     repo = get_repository()
-    card = repo.get_flashcard(body.flashcard_id)
+    # Owner-scoped lookup: a card in a workspace the caller cannot
+    # see (another user's, or any owned workspace for anonymous)
+    # is a 404, exactly like a missing card.
+    card = repo.get_flashcard(body.flashcard_id, owner_id=user_id)
     if card is None:
         raise HTTPException(404, "Flashcard not found")
-    if user_id is not None and not repo.get_workspace(
-            card["workspace_id"], owner_id=user_id):
-        raise HTTPException(404, "Flashcard not found")
     state = scheduling.apply_review(card, body.grade)
-    updated = repo.update_flashcard_review(body.flashcard_id, state)
+    updated = repo.update_flashcard_review(body.flashcard_id, state,
+                                           owner_id=user_id)
+    if updated is None:
+        raise HTTPException(404, "Flashcard not found")
     return {"flashcard": updated}
 
 
@@ -231,7 +244,7 @@ def delete_flashcard(flashcard_id: str,
 def quiz(body: GenerateIn,
          user_id: str | None = Depends(current_user_id)):
     _require_visible_workspace(body.workspace_id, user_id)
-    cached = _cached(body, "quiz")
+    cached = _cached(body, "quiz", user_id)
     if cached is not None:
         return {**cached, "cached": True}
     chunks = _chunks_for(body, user_id)
@@ -253,13 +266,15 @@ def quiz(body: GenerateIn,
                 items, source_texts)
             if valid:
                 return _store(body, "quiz",
-                              {"quiz": valid[: body.count], "mode": "llm"})
+                              {"quiz": valid[: body.count], "mode": "llm"},
+                              user_id)
     questions = [{"question": "Which statement from your notes is correct?",
                   "options": [s], "answer": s,
                   "note": "Scaffold quiz - MCQ distractors arrive with LLM generation"}
                  for s in _sentences(chunks)[: body.count]]
     return _store(body, "quiz",
-                  {"quiz": questions, "mode": "extractive_scaffold"})
+                  {"quiz": questions, "mode": "extractive_scaffold"},
+                  user_id)
 
 
 # -- mind map -----------------------------------------------------------------
@@ -300,7 +315,8 @@ def _clean_mind_map_node(node, depth: int = 0) -> dict | None:
     return cleaned
 
 
-def _mind_map_scaffold(body: GenerateIn, chunks: list[dict]) -> dict:
+def _mind_map_scaffold(body: GenerateIn, chunks: list[dict],
+                       user_id: str | None = None) -> dict:
     """Extractive fallback tree, labelled ``extractive_scaffold``:
     the root is the document (or workspace) title, its children are
     the chunks' section headings in order, and each section gets up
@@ -310,11 +326,13 @@ def _mind_map_scaffold(body: GenerateIn, chunks: list[dict]) -> dict:
     copied out of the stored material or its metadata."""
     repo = get_repository()
     if body.document_id:
-        doc = next(d for d in repo.list_documents(body.workspace_id)
+        doc = next(d for d in repo.list_documents(body.workspace_id,
+                                                  owner_id=user_id)
                    if d["id"] == body.document_id)
         root_title = doc["filename"]
     else:
-        root_title = repo.get_workspace(body.workspace_id)["name"]
+        root_title = repo.get_workspace(
+            body.workspace_id, owner_id=user_id)["name"]
     root: dict = {"title": root_title}
 
     by_section: dict[str, list[dict]] = {}
@@ -344,7 +362,7 @@ def _mind_map_scaffold(body: GenerateIn, chunks: list[dict]) -> dict:
 def mind_map(body: GenerateIn,
              user_id: str | None = Depends(current_user_id)):
     _require_visible_workspace(body.workspace_id, user_id)
-    cached = _cached(body, "mind_map")
+    cached = _cached(body, "mind_map", user_id)
     if cached is not None:
         return {**cached, "cached": True}
     chunks = _chunks_for(body, user_id)
@@ -364,10 +382,12 @@ def mind_map(body: GenerateIn,
         tree = _clean_mind_map_node(_parse_json(raw))
     if tree is not None:
         return _store(body, "mind_map",
-                      {"mind_map": tree, "mode": "llm", "sources": sources})
+                      {"mind_map": tree, "mode": "llm", "sources": sources},
+                      user_id)
     return _store(body, "mind_map",
-                  {"mind_map": _mind_map_scaffold(body, chunks),
-                   "mode": "extractive_scaffold", "sources": sources})
+                  {"mind_map": _mind_map_scaffold(body, chunks, user_id),
+                   "mode": "extractive_scaffold", "sources": sources},
+                  user_id)
 
 
 # -- audio overview -----------------------------------------------------------
@@ -416,7 +436,7 @@ def _bound_script(text: str) -> str:
 def audio_overview(body: GenerateIn,
                    user_id: str | None = Depends(current_user_id)):
     _require_visible_workspace(body.workspace_id, user_id)
-    cached = _cached(body, "audio_overview")
+    cached = _cached(body, "audio_overview", user_id)
     if cached is not None:
         return {**cached, "cached": True}
     chunks = _chunks_for(body, user_id)
@@ -437,7 +457,8 @@ def audio_overview(body: GenerateIn,
             return _store(body, "audio_overview",
                           {"script": _bound_script(script), "mode": "llm",
                            "sources": sources,
-                           "document_id": body.document_id})
+                           "document_id": body.document_id},
+                          user_id)
     # Fallback, labelled extractive_scaffold like the siblings: the
     # workspace's stored summary when one exists — workspace scope
     # only, so a document request never narrates a different
@@ -446,7 +467,8 @@ def audio_overview(body: GenerateIn,
     stored_summary = None
     if body.document_id is None:
         latest = get_repository().latest_generated(body.workspace_id,
-                                                   "summary")
+                                                   "summary",
+                                                   owner_id=user_id)
         if latest and latest.get("summary"):
             stored_summary = latest["summary"]
     if stored_summary is None:
@@ -454,4 +476,5 @@ def audio_overview(body: GenerateIn,
     return _store(body, "audio_overview",
                   {"script": _bound_script(_sanitise_script(stored_summary)),
                    "mode": "extractive_scaffold", "sources": sources,
-                   "document_id": body.document_id})
+                   "document_id": body.document_id},
+                  user_id)

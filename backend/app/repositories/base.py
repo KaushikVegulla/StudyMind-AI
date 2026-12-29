@@ -34,14 +34,20 @@ class Repository(Protocol):
     name: str
 
     def seed_if_empty(self) -> None: ...
-    def counts(self) -> dict: ...
+    # Counts are scoped like every other read: owner_id=None counts
+    # only unowned workspaces and their documents/chunks.
+    def counts(self, owner_id: str | None = None) -> dict: ...
 
     # workspaces — ownership (Batch 4 Gap 5): every method takes an
-    # optional owner_id, the *verified* caller's user id. None (the
-    # anonymous default) means no ownership filtering at all — the
-    # pre-accounts behaviour. With an owner_id: create stamps it,
-    # list returns the caller's own plus legacy unowned workspaces,
-    # and get/delete treat another user's workspace as missing.
+    # optional owner_id, the *verified* caller's user id. None means
+    # anonymous (no/invalid token, or accounts disabled) and exposes
+    # ONLY legacy unowned workspaces (owner_id IS NULL) — it must
+    # never disable ownership filtering. With an owner_id: create
+    # stamps it, list returns the caller's own plus legacy unowned
+    # workspaces, and get/update/delete treat another user's (or, for
+    # anonymous, any owned) workspace as missing. The same rule
+    # scopes every document/chunk/flashcard/generated read below:
+    # rows are visible only through a workspace visible to owner_id.
     def list_workspaces(self, owner_id: str | None = None) -> list[dict]: ...
     def create_workspace(self, name: str, description: str,
                          owner_id: str | None = None,
@@ -61,27 +67,32 @@ class Repository(Protocol):
     def create_document(self, workspace_id: str, filename: str, pages: int,
                         chunks: list[dict], extractor: str = "pypdf",
                         pages_needing_ocr: int = 0) -> dict: ...
-    def list_documents(self, workspace_id: str | None = None) -> list[dict]: ...
+    def list_documents(self, workspace_id: str | None = None,
+                       owner_id: str | None = None) -> list[dict]: ...
     # Deletes the document and everything generated from it (chunks,
     # document-scoped generated items and flashcards). Returns False
     # when it does not exist or its workspace is not visible to
     # owner_id.
     def delete_document(self, document_id: str,
                         owner_id: str | None = None) -> bool: ...
-    def list_chunks(self, workspace_id: str | None = None) -> list[dict]: ...
-    def get_chunk(self, chunk_id: str) -> dict | None: ...
+    def list_chunks(self, workspace_id: str | None = None,
+                    owner_id: str | None = None) -> list[dict]: ...
+    def get_chunk(self, chunk_id: str,
+                  owner_id: str | None = None) -> dict | None: ...
 
     # vector search: returns chunk dicts nearest to the query embedding,
     # each with a "similarity" score
     def search_by_embedding(self, embedding: list[float],
                             workspace_id: str | None,
-                            top_k: int = 4) -> list[dict]: ...
+                            top_k: int = 4,
+                            owner_id: str | None = None) -> list[dict]: ...
 
     # keyword search: returns chunk dicts ranked by keyword relevance,
     # each with a "keyword_score"
     def search_by_keyword(self, question: str,
                           workspace_id: str | None,
-                          top_k: int = 20) -> list[dict]: ...
+                          top_k: int = 20,
+                          owner_id: str | None = None) -> list[dict]: ...
 
     # flashcards with scheduling state (services/scheduling.py picks
     # the engine: FSRS by default, SM-2 when SRS_ENGINE=sm2)
@@ -90,27 +101,34 @@ class Repository(Protocol):
                         cards: list[dict]) -> list[dict]: ...
     def list_due_flashcards(self, workspace_id: str | None = None,
                             document_id: str | None = None,
-                            now: str | None = None) -> list[dict]: ...
-    def get_flashcard(self, flashcard_id: str) -> dict | None: ...
+                            now: str | None = None,
+                            owner_id: str | None = None) -> list[dict]: ...
+    def get_flashcard(self, flashcard_id: str,
+                      owner_id: str | None = None) -> dict | None: ...
     # Removes one flashcard. Returns False when it does not exist or
     # its workspace is not visible to owner_id.
     def delete_flashcard(self, flashcard_id: str,
                          owner_id: str | None = None) -> bool: ...
     def update_flashcard_review(self, flashcard_id: str,
-                                state: dict) -> dict | None: ...
+                                state: dict,
+                                owner_id: str | None = None) -> dict | None: ...
     # every flashcard (any state), optionally scoped to one workspace —
     # feeds the analytics overview (services/analytics.py)
-    def list_flashcards(self, workspace_id: str | None = None) -> list[dict]: ...
+    def list_flashcards(self, workspace_id: str | None = None,
+                        owner_id: str | None = None) -> list[dict]: ...
 
     # generation cache: one stored payload per
     # (workspace, document, kind, count); None document = whole workspace
     def get_generated(self, workspace_id: str, document_id: str | None,
-                      kind: str, count: int) -> dict | None: ...
+                      kind: str, count: int,
+                      owner_id: str | None = None) -> dict | None: ...
     def save_generated(self, workspace_id: str, document_id: str | None,
-                       kind: str, count: int, payload: dict) -> None: ...
+                       kind: str, count: int, payload: dict,
+                       owner_id: str | None = None) -> None: ...
     # the most recently stored payload of one kind for a workspace,
     # whatever document/count it was generated with — feeds the
     # study-pack export (routers/export.py), which cannot know the
     # count a past generation used
     def latest_generated(self, workspace_id: str,
-                         kind: str) -> dict | None: ...
+                         kind: str,
+                         owner_id: str | None = None) -> dict | None: ...

@@ -87,8 +87,13 @@ def _ingest_pages(repo, workspace: dict, filename: str,
 
 
 @router.get("")
-def list_documents(workspace_id: str | None = None):
-    return get_repository().list_documents(workspace_id)
+def list_documents(workspace_id: str | None = None,
+                   user_id: str | None = Depends(current_user_id)):
+    repo = get_repository()
+    if workspace_id and not repo.get_workspace(workspace_id,
+                                               owner_id=user_id):
+        raise HTTPException(404, "Workspace not found")
+    return repo.list_documents(workspace_id, owner_id=user_id)
 
 
 @router.delete("/{document_id}", status_code=204)

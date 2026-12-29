@@ -48,6 +48,8 @@ def test_delete_other_users_flashcard_404():
     try:
         r = client.delete(f"/api/generate/flashcards/{cards[0]['id']}")
         assert r.status_code == 404
-        assert repo.get_flashcard(cards[0]["id"]) is not None
+        # Still there for its owner (anonymous-scoped reads hide it).
+        assert repo.get_flashcard(cards[0]["id"],
+                                  owner_id="owner-1") is not None
     finally:
         app.dependency_overrides.pop(current_user_id, None)
