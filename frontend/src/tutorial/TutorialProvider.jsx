@@ -56,51 +56,86 @@ export default function TutorialProvider({
 }) {
   const [open, setOpen] = useState(false);
   const [stepIndex, setStepIndex] = useState(0);
-  const [completed, setCompleted] = useState(false);
+  // Keyed by user so a stale flag from the previous account can
+  // never gate (or un-gate) the next account's auto-show.
+  const [completedState, setCompletedState] = useState({
+    userId: null,
+    value: false,
+  });
+  const completed = completedState.userId === userId && completedState.value;
   const startedWithZeroRef = useRef(false);
   const returnFocusRef = useRef(null);
   const autoShownForRef = useRef(null);
+  const openForRef = useRef(null);
 
   const step = TUTORIAL_STEPS[stepIndex];
 
   // Completion belongs to the signed-in user, not the browser.
   useEffect(() => {
-    setCompleted(
-      userId
+    setCompletedState({
+      userId,
+      value: userId
         ? readFlag(window.localStorage, tutorialCompletedKey(userId))
         : false,
-    );
+    });
   }, [userId]);
 
   const startTutorial = useCallback(() => {
     returnFocusRef.current = document.activeElement;
     startedWithZeroRef.current = workspaceCount === 0;
+    openForRef.current = userId;
     setStepIndex(0);
     setOpen(true);
-  }, [workspaceCount]);
+  }, [workspaceCount, userId]);
 
   const close = useCallback((markCompleted) => {
     if (markCompleted && userId) {
       writeFlag(window.localStorage, tutorialCompletedKey(userId));
-      setCompleted(true);
+      setCompletedState({ userId, value: true });
     }
     setOpen(false);
-    returnFocusRef.current?.focus?.({ preventScroll: true });
+    openForRef.current = null;
+    // The replay button unmounts with its popover; fall back to
+    // the account avatar so focus is never dropped to <body>.
+    const restore = returnFocusRef.current?.isConnected
+      ? returnFocusRef.current
+      : document.querySelector(".avatar");
+    restore?.focus?.({ preventScroll: true });
   }, [userId]);
 
   // Auto-show once per user when the gate is met.
   useEffect(() => {
     if (open || !userId || autoShownForRef.current === userId) return;
-    if (shouldAutoShow({ signedIn, workspaceCount, wsLoaded, completed })) {
+    // Read the flag synchronously: the completed state is set in
+    // an effect, so on the commit where userId first appears it
+    // still reads false and a returning zero-subject user who
+    // already finished the tour would see it flash open.
+    const alreadyCompleted = readFlag(
+      window.localStorage,
+      tutorialCompletedKey(userId),
+    );
+    if (alreadyCompleted !== completed) {
+      setCompletedState({ userId, value: alreadyCompleted });
+    }
+    if (shouldAutoShow({
+      signedIn,
+      workspaceCount,
+      wsLoaded,
+      completed: alreadyCompleted,
+    })) {
       autoShownForRef.current = userId;
       startTutorial();
     }
   }, [signedIn, userId, workspaceCount, wsLoaded, completed, open, startTutorial]);
 
-  // Sign-out mid-tour: unmount without writing completion.
+  // Sign-out (or account switch) mid-tour: unmount without
+  // writing completion for either account.
   useEffect(() => {
-    if (!signedIn) setOpen(false);
-  }, [signedIn]);
+    if (open && (!signedIn || openForRef.current !== userId)) {
+      setOpen(false);
+      openForRef.current = null;
+    }
+  }, [signedIn, userId, open]);
 
   // Let the app prepare the surface a step spotlights (switch tab,
   // collapse the add-subject form) before it is measured.
@@ -119,10 +154,12 @@ export default function TutorialProvider({
       && startedWithZeroRef.current
       && workspaceCount >= 1
     ) {
-      const t = setTimeout(
-        () => setStepIndex((i) => Math.min(i + 1, TUTORIAL_STEPS.length - 1)),
-        600,
-      );
+      const t = setTimeout(() => {
+        // One-shot: clearing the flag stops Back from step 3
+        // re-entering this effect and bouncing forward again.
+        startedWithZeroRef.current = false;
+        setStepIndex((i) => Math.min(i + 1, TUTORIAL_STEPS.length - 1));
+      }, 600);
       return () => clearTimeout(t);
     }
     return undefined;

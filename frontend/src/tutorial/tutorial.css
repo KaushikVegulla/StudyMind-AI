@@ -26,6 +26,8 @@
   border-radius: var(--radius);
   box-shadow: 0 18px 48px rgba(0, 0, 0, 0.28);
   padding: 18px;
+  max-height: calc(100dvh - 32px);
+  overflow-y: auto;
   pointer-events: auto;
   animation: tutorial-card-in 200ms ease;
 }
@@ -111,14 +113,17 @@
   margin-top: 10px;
 }
 
-@media (max-width: 600px) {
+/* 599px, not 600px: at exactly 600px the rail layout applies. */
+@media (max-width: 599px) {
   .tutorial-card {
     left: 16px !important;
     right: 16px;
     top: auto !important;
-    bottom: calc(16px + env(safe-area-inset-bottom)) !important;
+    /* Sit above the bottom tab bar (.mainnav: 56px buttons +
+       12px padding + safe-area), never on top of it. */
+    bottom: calc(84px + env(safe-area-inset-bottom)) !important;
     width: auto;
-    max-height: 44vh;
+    max-height: min(44vh, calc(100dvh - 100px - env(safe-area-inset-bottom)));
     overflow-y: auto;
   }
 

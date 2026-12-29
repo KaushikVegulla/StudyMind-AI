@@ -28,6 +28,7 @@ export default function TutorialOverlay({
   onSkip,
 }) {
   const [rect, setRect] = useState(null);
+  const [cardHeight, setCardHeight] = useState(260);
   const cardRef = useRef(null);
   const nextRef = useRef(null);
   const reduced = typeof window !== "undefined"
@@ -41,6 +42,7 @@ export default function TutorialOverlay({
   useEffect(() => {
     let raf1 = 0;
     let raf2 = 0;
+    let settleTimer = 0;
     let observer = null;
     const measure = () => {
       const el = findTarget(step);
@@ -53,6 +55,9 @@ export default function TutorialOverlay({
       if (observer && observer._el !== el) {
         observer.disconnect();
         observer.observe(el);
+        // Keep watching the body too: layout shifts elsewhere
+        // (subject chips appearing) move the target.
+        observer.observe(document.body);
         observer._el = el;
       }
     };
@@ -65,7 +70,7 @@ export default function TutorialOverlay({
         });
         measure();
         // Scrolling settles after the smooth scroll; remeasure.
-        setTimeout(measure, reduced ? 0 : 350);
+        settleTimer = setTimeout(measure, reduced ? 0 : 350);
       });
     });
     observer = typeof ResizeObserver !== "undefined"
@@ -77,12 +82,20 @@ export default function TutorialOverlay({
     return () => {
       cancelAnimationFrame(raf1);
       cancelAnimationFrame(raf2);
+      clearTimeout(settleTimer);
       observer?.disconnect();
       window.removeEventListener("scroll", measure, true);
       window.removeEventListener("resize", measure);
     };
     // eslint-disable-next-line react-hooks/exhaustive-deps
   }, [step.id]);
+
+  // Track the card's real height so desktop placement can clamp
+  // it fully inside the viewport on short laptop screens.
+  useEffect(() => {
+    const h = cardRef.current?.offsetHeight;
+    if (h && Math.abs(h - cardHeight) > 1) setCardHeight(h);
+  });
 
   // Focus: modal step focuses Next; the create step focuses the
   // real name field when present so the user can just type.
@@ -139,16 +152,27 @@ export default function TutorialOverlay({
   // stylesheet turns it into a bottom sheet (inline position is
   // only applied on wider viewports).
   let cardStyle;
-  if (rect && typeof window !== "undefined" && window.innerWidth > 600) {
+  // >= 600 matches the rail breakpoint in styles.css; below it
+  // the stylesheet's bottom sheet takes over.
+  if (rect && typeof window !== "undefined" && window.innerWidth >= 600) {
     const cardWidth = 340;
     const left = Math.min(
       Math.max(16, rect.left + rect.width / 2 - cardWidth / 2),
       window.innerWidth - cardWidth - 16,
     );
     const below = rect.top + rect.height + 20;
-    cardStyle = below + 240 < window.innerHeight
-      ? { top: below, left, width: cardWidth }
-      : { bottom: window.innerHeight - rect.top + 20, left, width: cardWidth };
+    const desiredTop = below + cardHeight <= window.innerHeight - 16
+      ? below
+      : rect.top - 20 - cardHeight;
+    // Clamp inside the viewport: when neither below nor above
+    // fits (~700px-tall laptops) the card overlaps the target
+    // edge instead of clipping off-screen; CSS caps its height
+    // and scrolls internally as a last resort.
+    const top = Math.min(
+      Math.max(16, desiredTop),
+      Math.max(16, window.innerHeight - cardHeight - 16),
+    );
+    cardStyle = { top, left, width: cardWidth };
   }
 
   return (
