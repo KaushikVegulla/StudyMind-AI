@@ -1,5 +1,5 @@
 import { useCallback, useEffect, useState } from "react";
-import { addLinkSource, deleteDocument, exportAudioOverview, exportFlashcards, exportStudyPack, generate, getDocuments, getDueFlashcards, reviewFlashcard, uploadPdf } from "../api";
+import { addLinkSource, deleteDocument, exportAudioOverview, exportFlashcards, exportStudyPack, generate, getDocuments, getDueFlashcards, readableErrorMessage, reviewFlashcard, uploadPdf } from "../api";
 import SubjectChips from "./SubjectChips";
 
 const GRADE_BUTTONS = [
@@ -53,9 +53,16 @@ export default function GeneratePanel({
   const [listening, setListening] = useState(false);
   const [paused, setPaused] = useState(false);
   const [docs, setDocs] = useState(null);
-  const [docsError, setDocsError] = useState(false);
+  const [docsError, setDocsError] = useState("");
   const [dragOver, setDragOver] = useState(false);
   const [count, setCount] = useState(5);
+  // File upload and link ingestion share the msg line, so they
+  // exclude each other: one ingest at a time, controls disabled.
+  const [uploading, setUploading] = useState(false);
+  const [addingLink, setAddingLink] = useState(false);
+  // Label of the generate/review/export action in flight, so its
+  // controls disable instead of firing parallel LLM calls.
+  const [busyAction, setBusyAction] = useState("");
 
   // Never leave the browser voice narrating a workspace the user
   // has navigated away from (or a panel that has unmounted).
@@ -66,41 +73,72 @@ export default function GeneratePanel({
   const loadDocs = useCallback(() => {
     if (!workspaceId) return;
     getDocuments(workspaceId)
-      .then((d) => { setDocs(Array.isArray(d) ? d : []); setDocsError(false); })
-      .catch(() => { setDocs([]); setDocsError(true); });
+      .then((d) => { setDocs(Array.isArray(d) ? d : []); setDocsError(""); })
+      .catch((e) => {
+        // Keep any list already on screen; only the first load
+        // settles to an empty list plus the error.
+        setDocs((prev) => prev ?? []);
+        setDocsError(readableErrorMessage(e, "Could not load your documents"));
+      });
   }, [workspaceId]);
 
-  useEffect(() => { setDocs(null); loadDocs(); }, [loadDocs]);
+  useEffect(() => { setDocs(null); setDocsError(""); loadDocs(); }, [loadDocs]);
 
   async function uploadFile(file) {
-    if (!file) return;
-    const r = await uploadPdf(workspaceId, file);
-    setMsg(r.filename ? `Ingested ${r.filename}: ${r.pages} pages, ${r.chunk_count} chunks${r.warning ? ` — ${r.warning}` : ""}` : (r.detail || "Upload failed"));
-    if (r.filename) { loadDocs(); onDataChanged?.(); }
+    if (!file || uploading || addingLink) return;
+    // Visible immediately, before the request starts: a large file
+    // on a slow connection must never look like nothing happened.
+    setUploading(true);
+    setMsg("Uploading…");
+    try {
+      const r = await uploadPdf(workspaceId, file);
+      if (r?.filename) {
+        setMsg(`Ingested ${r.filename}: ${r.pages} pages, ${r.chunk_count} chunks${r.warning ? ` — ${r.warning}` : ""}`);
+        loadDocs();
+        onDataChanged?.();
+      } else {
+        setMsg("Upload failed — the server did not confirm the file. Please try again.");
+      }
+    } catch (e) {
+      setMsg(readableErrorMessage(e, "Upload failed"));
+    } finally {
+      setUploading(false);
+    }
   }
 
   function onUpload(e) {
-    uploadFile(e.target.files[0]);
+    const file = e.target.files?.[0];
+    // Clear the input so picking the same file again (e.g. after a
+    // failed upload) still fires onChange.
+    e.target.value = "";
+    uploadFile(file);
   }
 
   function onDrop(e) {
     e.preventDefault();
     setDragOver(false);
-    uploadFile(e.dataTransfer.files?.[0]);
+    if (!uploading && !addingLink) uploadFile(e.dataTransfer.files?.[0]);
   }
 
   async function onAddLink() {
     const url = linkUrl.trim();
-    if (!url) return;
+    if (!url || addingLink || uploading) return;
+    setAddingLink(true);
     setMsg("Adding link…");
-    const r = await addLinkSource(workspaceId, url);
-    if (r.filename) {
-      setMsg(`Ingested ${r.filename}: ${r.chunk_count} chunks`);
-      setLinkUrl("");
-      loadDocs();
-      onDataChanged?.();
-    } else {
-      setMsg(r.detail || "Could not add that link");
+    try {
+      const r = await addLinkSource(workspaceId, url);
+      if (r?.filename) {
+        setMsg(`Ingested ${r.filename}: ${r.chunk_count} chunks`);
+        setLinkUrl("");
+        loadDocs();
+        onDataChanged?.();
+      } else {
+        setMsg("Could not add that link — the server did not confirm it. Please try again.");
+      }
+    } catch (e) {
+      setMsg(readableErrorMessage(e, "Could not add that link"));
+    } finally {
+      setAddingLink(false);
     }
   }
 
@@ -111,51 +149,89 @@ export default function GeneratePanel({
     }
     try {
       await deleteDocument(doc.id);
+      setMsg(`Deleted ${doc.filename}`);
       loadDocs();
       onDataChanged?.();
     } catch (e) {
-      setMsg(e.message);
+      setMsg(readableErrorMessage(e, "Delete failed"));
     }
   }
 
   async function run(kind) {
-    const r = await generate(kind, workspaceId, count);
-    setOut(JSON.stringify(r, null, 2));
-    if (kind === "flashcards" && !r.detail) onDataChanged?.();
+    if (busyAction) return;
+    setBusyAction(kind);
+    setMsg("Generating…");
+    try {
+      const r = await generate(kind, workspaceId, count);
+      setOut(JSON.stringify(r, null, 2));
+      setMsg("");
+      if (kind === "flashcards") onDataChanged?.();
+    } catch (e) {
+      // Clear stale output so an old result never looks like the
+      // answer to the action that just failed.
+      setOut("");
+      setMsg(readableErrorMessage(e, "Generation failed"));
+    } finally {
+      setBusyAction("");
+    }
   }
 
   async function runMindMap() {
-    const r = await generate("mind-map", workspaceId, count);
-    if (r.mind_map) {
-      setMindMap(r);
-      setOut("");
-      setMsg("");
-    } else {
+    if (busyAction) return;
+    setBusyAction("mind-map");
+    setMsg("Generating…");
+    try {
+      const r = await generate("mind-map", workspaceId, count);
+      if (r?.mind_map) {
+        setMindMap(r);
+        setOut("");
+        setMsg("");
+      } else {
+        setMindMap(null);
+        setMsg("Could not build a mind map — the server returned no map. Please try again.");
+      }
+    } catch (e) {
       setMindMap(null);
-      setMsg(r.detail || "Could not build a mind map");
+      setMsg(readableErrorMessage(e, "Could not build a mind map"));
+    } finally {
+      setBusyAction("");
     }
   }
 
   async function onExport(kind) {
+    if (busyAction) return;
+    setBusyAction(`export-${kind}`);
     try {
       if (kind === "flashcards") await exportFlashcards(workspaceId);
       else await exportStudyPack(workspaceId);
       setMsg("");
     } catch (e) {
-      setMsg(e.message);
+      setMsg(readableErrorMessage(e, "Export failed"));
+    } finally {
+      setBusyAction("");
     }
   }
 
   async function runAudioOverview() {
+    if (busyAction) return;
     stopListening();
-    const r = await generate("audio-overview", workspaceId, count);
-    if (r.script) {
-      setAudio(r);
-      setOut("");
-      setMsg("");
-    } else {
+    setBusyAction("audio-overview");
+    setMsg("Generating…");
+    try {
+      const r = await generate("audio-overview", workspaceId, count);
+      if (r?.script) {
+        setAudio(r);
+        setOut("");
+        setMsg("");
+      } else {
+        setAudio(null);
+        setMsg("Could not build an audio overview — the server returned no script. Please try again.");
+      }
+    } catch (e) {
       setAudio(null);
-      setMsg(r.detail || "Could not build an audio overview");
+      setMsg(readableErrorMessage(e, "Could not build an audio overview"));
+    } finally {
+      setBusyAction("");
     }
   }
 
@@ -194,26 +270,51 @@ export default function GeneratePanel({
   }
 
   async function onDownloadAudio() {
+    if (busyAction) return;
+    setBusyAction("export-audio");
+    setMsg("Preparing audio download…");
     try {
       await exportAudioOverview(workspaceId, count);
       setMsg("");
     } catch (e) {
-      setMsg(e.message);
+      setMsg(readableErrorMessage(e, "Export failed"));
+    } finally {
+      setBusyAction("");
     }
   }
 
   async function startReview() {
-    const r = await getDueFlashcards(workspaceId);
-    setDue(r.flashcards || []);
-    setFlipped(false);
+    if (busyAction) return;
+    setBusyAction("review");
+    try {
+      const r = await getDueFlashcards(workspaceId);
+      setDue(Array.isArray(r?.flashcards) ? r.flashcards : []);
+      setFlipped(false);
+      setMsg("");
+    } catch (e) {
+      setDue(null);
+      setMsg(readableErrorMessage(e, "Could not load due flashcards"));
+    } finally {
+      setBusyAction("");
+    }
   }
 
   async function grade(gradeValue) {
-    const card = due[0];
-    await reviewFlashcard(card.id, gradeValue);
-    setDue(due.slice(1));
-    setFlipped(false);
-    onDataChanged?.();
+    const card = due?.[0];
+    if (!card || busyAction) return;
+    setBusyAction("grade");
+    try {
+      await reviewFlashcard(card.id, gradeValue);
+      setDue(due.slice(1));
+      setFlipped(false);
+      setMsg("");
+      onDataChanged?.();
+    } catch (e) {
+      // Keep the card on screen: the grade was not saved.
+      setMsg(readableErrorMessage(e, "Could not save that review"));
+    } finally {
+      setBusyAction("");
+    }
   }
 
   const ACTIONS = [
@@ -230,17 +331,18 @@ export default function GeneratePanel({
       <SubjectChips workspaces={workspaces} active={active} onSelect={onSelect} loading={subjectsLoading} />
 
       <div
-        className={`dropzone${dragOver ? " over" : ""}`}
+        className={`dropzone${dragOver && !uploading ? " over" : ""}`}
         data-tutorial="add-notes"
-        onDragOver={(e) => { e.preventDefault(); setDragOver(true); }}
+        aria-busy={uploading}
+        onDragOver={(e) => { e.preventDefault(); if (!uploading && !addingLink) setDragOver(true); }}
         onDragLeave={() => setDragOver(false)}
         onDrop={onDrop}
       >
-        <div className="big">Drop your PDF / notes here</div>
+        <div className="big">{uploading ? "Uploading…" : "Drop your PDF / notes here"}</div>
         <p>PDF, Word, PowerPoint, text, Markdown — or a photo of handwritten notes (read with OCR).</p>
-        <label className="browse-btn">
-          Browse files
-          <input type="file" accept={ACCEPT} onChange={onUpload} hidden />
+        <label className="browse-btn" aria-disabled={uploading || addingLink}>
+          {uploading ? "Uploading…" : "Browse files"}
+          <input type="file" accept={ACCEPT} onChange={onUpload} disabled={uploading || addingLink} hidden />
         </label>
       </div>
 
@@ -250,17 +352,23 @@ export default function GeneratePanel({
           placeholder="Paste a web page or YouTube link"
           aria-label="Paste a web page or YouTube link"
           value={linkUrl}
+          disabled={addingLink || uploading}
           onChange={(e) => setLinkUrl(e.target.value)}
         />
-        <button type="button" onClick={onAddLink}>Add</button>
+        <button type="button" onClick={onAddLink} disabled={addingLink || uploading || !linkUrl.trim()}>
+          {addingLink ? "Adding…" : "Add"}
+        </button>
       </div>
 
-      {msg && <p className="mode">{msg}</p>}
+      {msg && <p className="mode" role="status">{msg}</p>}
 
       <h2 className="sec-label">Your material</h2>
       {docs === null && <p className="mode">Loading…</p>}
       {docsError && (
-        <p className="mode">Could not load your documents — the backend could not be reached.</p>
+        <p className="mode">
+          {docsError}{" "}
+          <button type="button" className="text-link" onClick={loadDocs}>Retry</button>
+        </p>
       )}
       {docs && docs.length === 0 && !docsError && (
         <p className="cap-note">No material yet — add your first file or link above.</p>
@@ -293,6 +401,7 @@ export default function GeneratePanel({
         How many?
         <select
           value={count}
+          disabled={Boolean(busyAction)}
           onChange={(e) => setCount(Number(e.target.value))}
           aria-label="Number of items to generate"
         >
@@ -302,18 +411,24 @@ export default function GeneratePanel({
         </select>
       </label>
       {ACTIONS.map((a) => (
-        <button key={a.label} type="button" className="action-row" onClick={a.onClick}>
+        <button
+          key={a.label}
+          type="button"
+          className="action-row"
+          disabled={Boolean(busyAction)}
+          onClick={a.onClick}
+        >
           {a.label} <small>· {a.sub}</small>
           <span className="arr" aria-hidden="true">›</span>
         </button>
       ))}
       <p className="cap-note exports-line">
         Exports —{" "}
-        <button type="button" className="text-link" onClick={() => onExport("flashcards")}>
+        <button type="button" className="text-link" disabled={Boolean(busyAction)} onClick={() => onExport("flashcards")}>
           Export for Anki
         </button>{" "}
         ·{" "}
-        <button type="button" className="text-link" onClick={() => onExport("study-pack")}>
+        <button type="button" className="text-link" disabled={Boolean(busyAction)} onClick={() => onExport("study-pack")}>
           Export study pack (.md)
         </button>{" "}
         — as plain links, not primary buttons. Generated items are saved, so they survive leaving the chat.
@@ -367,7 +482,9 @@ export default function GeneratePanel({
                 <button type="button" onClick={stopListening}>Stop</button>
               </>
             )}
-            <button type="button" onClick={onDownloadAudio}>Download AI-voice audio (.wav)</button>
+            <button type="button" disabled={Boolean(busyAction)} onClick={onDownloadAudio}>
+              {busyAction === "export-audio" ? "Preparing…" : "Download AI-voice audio (.wav)"}
+            </button>
           </div>
           <details>
             <summary>Narration script</summary>
@@ -389,7 +506,14 @@ export default function GeneratePanel({
               {flipped && (
                 <div className="row">
                   {GRADE_BUTTONS.map((b) => (
-                    <button type="button" key={b.label} onClick={() => grade(b.grade)}>{b.label}</button>
+                    <button
+                      type="button"
+                      key={b.label}
+                      disabled={Boolean(busyAction)}
+                      onClick={() => grade(b.grade)}
+                    >
+                      {b.label}
+                    </button>
                   ))}
                 </div>
               )}

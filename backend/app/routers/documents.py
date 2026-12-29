@@ -3,13 +3,17 @@ from __future__ import annotations
 import os
 
 from fastapi import APIRouter, Depends, File, HTTPException, UploadFile
+from fastapi.concurrency import run_in_threadpool
 from pydantic import BaseModel, Field
 
 from ..repositories import get_repository
 from ..services import embeddings, link_ingest, ocr, office_parser, rag
 from ..services.auth import current_user_id
 from ..services.chunking import chunk_page_text, with_children
-from ..services.pdf_parser import count_pages_needing_ocr, extract_document
+from ..services.pdf_parser import (check_pages_within_caps,
+                                   count_pages_needing_ocr,
+                                   extract_document)
+from ..services.text_caps import ExtractedTextTooLargeError
 
 router = APIRouter(prefix="/documents", tags=["documents"])
 
@@ -39,6 +43,34 @@ def _max_upload_bytes() -> int:
     except ValueError:
         mb = 25.0
     return int(mb * 1024 * 1024)
+
+
+# Uploads are read in bounded chunks and refused the moment the
+# running total passes the size cap: an oversized file is never
+# read whole into RAM first and only then measured.
+_UPLOAD_READ_CHUNK_BYTES = 64 * 1024
+
+
+async def _read_upload_limited(file: UploadFile, limit: int) -> bytes:
+    """Stream an upload into memory up to ``limit`` bytes.
+
+    Raises 413 as soon as the cap is exceeded, without reading
+    the rest of the file, so peak memory stays at the cap plus
+    one chunk no matter how large the upload actually is."""
+    chunks: list[bytes] = []
+    total = 0
+    while True:
+        chunk = await file.read(_UPLOAD_READ_CHUNK_BYTES)
+        if not chunk:
+            break
+        total += len(chunk)
+        if total > limit:
+            raise HTTPException(
+                413, f"File is larger than the "
+                     f"{os.getenv('MAX_UPLOAD_MB') or 25} MB "
+                     "upload limit")
+        chunks.append(chunk)
+    return b"".join(chunks)
 
 
 def _ingest_pages(repo, workspace: dict, filename: str,
@@ -158,62 +190,37 @@ def _upload_extracted(repo, workspace: dict, filename: str,
     return document
 
 
-@router.post("/upload", status_code=201)
-async def upload_document(workspace_id: str, file: UploadFile = File(...),
-                          user_id: str | None = Depends(current_user_id)):
-    repo = get_repository()
-    workspace = repo.get_workspace(workspace_id, owner_id=user_id)
-    if not workspace:
-        raise HTTPException(404, "Workspace not found")
-    filename = file.filename or ""
-    lowered = filename.lower()
-    image_kind = next((v for ext, v in _IMAGE_KINDS.items()
-                       if lowered.endswith(ext)), None)
-    text_kind = next((v for ext, v in _TEXT_KINDS.items()
-                      if lowered.endswith(ext)), None)
-    office_kind = next((v for ext, v in _OFFICE_KINDS.items()
-                        if lowered.endswith(ext)), None)
-    is_pdf = lowered.endswith(".pdf")
-    if not is_pdf and image_kind is None and text_kind is None \
-            and office_kind is None:
-        raise HTTPException(400, "Only PDF, JPG, PNG, DOCX, PPTX, "
-                                 "TXT and MD uploads are supported")
-    data = await file.read()
-    # Upload validation: size cap first (413), then the magic bytes
-    # (400) — an extension alone proves nothing about content.
-    if len(data) > _max_upload_bytes():
-        raise HTTPException(
-            413, f"File is larger than the "
-                 f"{os.getenv('MAX_UPLOAD_MB') or 25} MB upload limit")
-    if text_kind is not None:
-        # A text file has no magic bytes of its own, but a known
-        # binary signature at the head means the file is mislabelled
-        # (a PDF/ZIP/image wearing a .txt name) — reject it like any
-        # other content/extension mismatch.
-        if data.startswith((PDF_MAGIC, office_parser.ZIP_MAGIC,
-                            JPEG_MAGIC, PNG_MAGIC)):
-            raise HTTPException(400, "This file does not look like "
-                                     "a plain-text file")
-        return _upload_extracted(
-            repo, workspace, filename,
-            office_parser.extract_text_file(data, markdown=text_kind))
-    if office_kind is not None:
-        try:
-            extracted = office_kind(data)
-        except ValueError as exc:
-            raise HTTPException(400, str(exc)) from exc
-        return _upload_extracted(repo, workspace, filename, extracted)
-    if image_kind is not None:
-        _, mime_type, magic, label = image_kind
-        if not data.startswith(magic):
-            raise HTTPException(400, f"This file does not look like a "
-                                     f"{label} image")
-        return _upload_photo(repo, workspace, filename, data, mime_type)
-    if not data.startswith(PDF_MAGIC):
-        raise HTTPException(400, "This file does not look like a PDF "
-                                 "(missing %PDF- header)")
+# -- synchronous processing helpers -----------------------------------------
+# Extraction, OCR, embedding and the repository writes are CPU- /
+# IO-blocking work. They live in plain sync helpers so the async
+# endpoints can run them via run_in_threadpool and never block the
+# event loop (one slow upload must not stall every other request).
+
+
+def _process_text_upload(repo, workspace: dict, filename: str,
+                         data: bytes, markdown: bool) -> dict:
+    return _upload_extracted(
+        repo, workspace, filename,
+        office_parser.extract_text_file(data, markdown=markdown))
+
+
+def _process_office_upload(repo, workspace: dict, filename: str,
+                           data: bytes, extractor) -> dict:
+    try:
+        extracted = extractor(data)
+    except ExtractedTextTooLargeError as exc:
+        raise HTTPException(413, str(exc)) from exc
+    except ValueError as exc:
+        raise HTTPException(400, str(exc)) from exc
+    return _upload_extracted(repo, workspace, filename, extracted)
+
+
+def _process_pdf_upload(repo, workspace: dict, filename: str,
+                        data: bytes) -> dict:
     try:
         extracted = extract_document(data)
+    except ExtractedTextTooLargeError as exc:
+        raise HTTPException(413, str(exc)) from exc
     except ValueError as exc:
         raise HTTPException(400, str(exc)) from exc
     pages = extracted["pages"]
@@ -231,6 +238,12 @@ async def upload_document(workspace_id: str, file: UploadFile = File(...),
         if ocr_info["ocr_pages"]:
             extractor = f"{extractor}+{ocr.EXTRACTOR_NAME}"
         pages_needing_ocr = count_pages_needing_ocr(pages)
+        # OCR-filled text counts toward the same total cap the
+        # text layer was held to during extraction.
+        try:
+            check_pages_within_caps(pages)
+        except ExtractedTextTooLargeError as exc:
+            raise HTTPException(413, str(exc)) from exc
 
     document = _ingest_pages(repo, workspace, filename, pages, extractor,
                              pages_needing_ocr=pages_needing_ocr)
@@ -256,25 +269,80 @@ async def upload_document(workspace_id: str, file: UploadFile = File(...),
     return document
 
 
+@router.post("/upload", status_code=201)
+async def upload_document(workspace_id: str, file: UploadFile = File(...),
+                          user_id: str | None = Depends(current_user_id)):
+    repo = get_repository()
+    # Repository lookups can block on the database; keep them off
+    # the event loop like the processing below.
+    workspace = await run_in_threadpool(
+        repo.get_workspace, workspace_id, owner_id=user_id)
+    if not workspace:
+        raise HTTPException(404, "Workspace not found")
+    filename = file.filename or ""
+    lowered = filename.lower()
+    image_kind = next((v for ext, v in _IMAGE_KINDS.items()
+                       if lowered.endswith(ext)), None)
+    text_kind = next((v for ext, v in _TEXT_KINDS.items()
+                      if lowered.endswith(ext)), None)
+    office_kind = next((v for ext, v in _OFFICE_KINDS.items()
+                        if lowered.endswith(ext)), None)
+    is_pdf = lowered.endswith(".pdf")
+    if not is_pdf and image_kind is None and text_kind is None \
+            and office_kind is None:
+        raise HTTPException(400, "Only PDF, JPG, PNG, DOCX, PPTX, "
+                                 "TXT and MD uploads are supported")
+    # Upload validation: size cap first (413, enforced while
+    # streaming the body in, never after reading it whole), then
+    # the magic bytes (400) — an extension alone proves nothing
+    # about content. Extraction/embedding/storage then run in the
+    # threadpool, off the event loop.
+    data = await _read_upload_limited(file, _max_upload_bytes())
+    if text_kind is not None:
+        # A text file has no magic bytes of its own, but a known
+        # binary signature at the head means the file is mislabelled
+        # (a PDF/ZIP/image wearing a .txt name) — reject it like any
+        # other content/extension mismatch.
+        if data.startswith((PDF_MAGIC, office_parser.ZIP_MAGIC,
+                            JPEG_MAGIC, PNG_MAGIC)):
+            raise HTTPException(400, "This file does not look like "
+                                     "a plain-text file")
+        return await run_in_threadpool(
+            _process_text_upload, repo, workspace, filename, data,
+            text_kind)
+    if office_kind is not None:
+        return await run_in_threadpool(
+            _process_office_upload, repo, workspace, filename, data,
+            office_kind)
+    if image_kind is not None:
+        _, mime_type, magic, label = image_kind
+        if not data.startswith(magic):
+            raise HTTPException(400, f"This file does not look like a "
+                                     f"{label} image")
+        return await run_in_threadpool(
+            _upload_photo, repo, workspace, filename, data, mime_type)
+    if not data.startswith(PDF_MAGIC):
+        raise HTTPException(400, "This file does not look like a PDF "
+                                 "(missing %PDF- header)")
+    return await run_in_threadpool(
+        _process_pdf_upload, repo, workspace, filename, data)
+
+
 class LinkIn(BaseModel):
     workspace_id: str
     url: str = Field(min_length=1, max_length=2048)
 
 
-@router.post("/from-link", status_code=201)
-def add_document_from_link(body: LinkIn,
-                           user_id: str | None = Depends(current_user_id)):
-    """Add a web page or YouTube video as a citable document.
-
-    Fetching and transcript retrieval are SSRF-guarded and bounded
-    (see services/link_ingest.py); a source with no readable text or
-    no captions is an honest 400, never invented content."""
-    repo = get_repository()
-    workspace = repo.get_workspace(body.workspace_id, owner_id=user_id)
+def _add_document_from_link(repo, workspace_id: str, url: str,
+                            user_id: str | None) -> dict:
+    """Sync half of link ingestion: fetch, extract, embed, store.
+    Runs in the threadpool (see the endpoint) so the network fetch
+    and embedding never block the event loop."""
+    workspace = repo.get_workspace(workspace_id, owner_id=user_id)
     if not workspace:
         raise HTTPException(404, "Workspace not found")
     try:
-        ingested = link_ingest.ingest_url(body.url)
+        ingested = link_ingest.ingest_url(url)
     except link_ingest.LinkIngestError as exc:
         raise HTTPException(400, str(exc)) from exc
     # The filename carries title + source URL, so the existing
@@ -288,3 +356,16 @@ def add_document_from_link(body: LinkIn,
             400, "Nothing readable could be extracted from this link")
     return {**document, "source_url": ingested["source_url"],
             "title": ingested["title"]}
+
+
+@router.post("/from-link", status_code=201)
+async def add_document_from_link(body: LinkIn,
+                                 user_id: str | None = Depends(current_user_id)):
+    """Add a web page or YouTube video as a citable document.
+
+    Fetching and transcript retrieval are SSRF-guarded and bounded
+    (see services/link_ingest.py); a source with no readable text or
+    no captions is an honest 400, never invented content."""
+    return await run_in_threadpool(
+        _add_document_from_link, get_repository(), body.workspace_id,
+        body.url, user_id)

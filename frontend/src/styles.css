@@ -383,6 +383,9 @@ input::placeholder { color: var(--muted); opacity: 1; }
   font: 700 14px "Manrope", system-ui, sans-serif;
   cursor: pointer;
 }
+/* While an upload is in flight the browse control is inert
+   (its file input is disabled too). */
+.browse-btn[aria-disabled="true"] { opacity: 0.55; cursor: default; }
 .linkrow { display: flex; gap: 8px; margin: 12px 0 4px; }
 .linkrow input { flex: 1; min-width: 0; min-height: 48px; }
 .linkrow button { min-height: 48px; }
