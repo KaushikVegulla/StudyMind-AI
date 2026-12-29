@@ -99,7 +99,7 @@ export default function ChatPanel({
           )}
         </div>
       </div>
-      <form className="composer" onSubmit={submit}>
+      <form className="composer" data-tutorial="ask" onSubmit={submit}>
         <div className="composer-row">
           <input
             ref={inputRef}

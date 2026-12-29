@@ -1,0 +1,177 @@
+/* Tutorial spotlight tour — CSS only, no animation library. */
+.tutorial-layer {
+  position: fixed;
+  inset: 0;
+  z-index: 90;
+  pointer-events: none;
+}
+
+.tutorial-highlight {
+  position: fixed;
+  border-radius: 14px;
+  box-shadow: 0 0 0 9999px rgba(10, 14, 12, 0.55);
+  outline: 2px solid var(--accent);
+  outline-offset: 2px;
+  transition:
+    top 240ms ease,
+    left 240ms ease,
+    width 240ms ease,
+    height 240ms ease;
+  pointer-events: none;
+}
+
+.tutorial-card {
+  position: fixed;
+  z-index: 91;
+  width: min(340px, calc(100vw - 32px));
+  background: var(--surface);
+  color: var(--ink);
+  border: 1px solid var(--line);
+  border-radius: var(--radius);
+  box-shadow: 0 18px 48px rgba(0, 0, 0, 0.28);
+  padding: 18px;
+  pointer-events: auto;
+  animation: tutorial-card-in 240ms ease;
+}
+
+.tutorial-card-centred {
+  top: 50%;
+  left: 50%;
+  transform: translate(-50%, -50%);
+  animation: none;
+}
+
+@keyframes tutorial-card-in {
+  from {
+    opacity: 0;
+    transform: translateY(8px);
+  }
+  to {
+    opacity: 1;
+    transform: translateY(0);
+  }
+}
+
+.tutorial-card h2 {
+  margin: 0 0 8px;
+  font-size: 18px;
+}
+
+.tutorial-card p {
+  margin: 0;
+  line-height: 1.55;
+  color: var(--muted);
+  font-size: 14px;
+}
+
+.tutorial-dots {
+  display: flex;
+  gap: 6px;
+  margin: 14px 0 4px;
+}
+
+.tutorial-dots span {
+  width: 8px;
+  height: 8px;
+  border-radius: 999px;
+  background: var(--line);
+  transition: background 200ms ease, transform 200ms ease;
+}
+
+.tutorial-dots span.on {
+  background: var(--accent);
+  transform: scale(1.25);
+}
+
+.tutorial-step-count {
+  font-size: 12px !important;
+}
+
+.tutorial-actions {
+  display: flex;
+  align-items: center;
+  gap: 8px;
+  margin-top: 14px;
+  flex-wrap: wrap;
+}
+
+.tutorial-actions button {
+  min-height: 44px;
+  padding: 10px 16px;
+}
+
+.tutorial-next {
+  margin-left: auto;
+}
+
+.tutorial-skip,
+.tutorial-back {
+  background: transparent;
+  color: var(--muted);
+  border: 1px solid var(--line);
+}
+
+.tutorial-hint {
+  margin-top: 10px !important;
+  font-size: 12.5px !important;
+}
+
+.tutorial-soft-prompt {
+  position: fixed;
+  left: 50%;
+  bottom: 96px;
+  transform: translateX(-50%);
+  z-index: 80;
+  display: flex;
+  align-items: center;
+  gap: 10px;
+  max-width: calc(100vw - 32px);
+  background: var(--surface);
+  color: var(--ink);
+  border: 1px solid var(--line);
+  border-radius: 999px;
+  box-shadow: 0 12px 32px rgba(0, 0, 0, 0.22);
+  padding: 8px 8px 8px 16px;
+  font-size: 14px;
+  animation: tutorial-card-in 240ms ease;
+}
+
+.tutorial-soft-prompt button {
+  min-height: 44px;
+  padding: 8px 14px;
+  border-radius: 999px;
+  white-space: nowrap;
+}
+
+.tutorial-replay {
+  display: block;
+  margin-top: 10px;
+}
+
+@media (max-width: 639px) {
+  .tutorial-card {
+    left: 16px !important;
+    right: 16px;
+    top: auto !important;
+    bottom: 16px !important;
+    width: auto;
+    max-height: 44vh;
+    overflow-y: auto;
+  }
+
+  .tutorial-card-centred {
+    transform: none;
+  }
+}
+
+@media (prefers-reduced-motion: reduce) {
+  .tutorial-highlight,
+  .tutorial-dots span {
+    transition: none;
+  }
+
+  .tutorial-card,
+  .tutorial-soft-prompt {
+    animation: none;
+  }
+}
