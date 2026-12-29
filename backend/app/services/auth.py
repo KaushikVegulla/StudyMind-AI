@@ -1,25 +1,25 @@
-"""Optional Supabase accounts (Batch 4, Gap 5).
+"""Supabase accounts.
 
-StudyMind works anonymously against the legacy unowned (seeded/demo)
-workspaces by default. When the operator sets ``SUPABASE_URL`` (the
-StudyMind Supabase project),
-the API additionally *accepts* a Supabase-issued access token in the
-``Authorization: Bearer …`` header:
+Subjects belong to signed-in users: there is no anonymous or
+shared subject content. When the operator sets ``SUPABASE_URL``
+(the StudyMind Supabase project), the API *accepts* a
+Supabase-issued access token in the ``Authorization: Bearer …``
+header:
 
 - The token is verified against the project's public JWKS
   (``{SUPABASE_URL}/auth/v1/.well-known/jwks.json``) with PyJWT —
   signature, expiry, issuer and the ``authenticated`` audience.
 - A verified token yields the user's id (the JWT ``sub``), which the
   routers pass to the repositories as ``owner_id``: workspaces the
-  user creates are stamped as theirs, their lists show their own
-  plus the legacy unowned ones, and another user's workspace answers
-  404 to them.
+  user creates are stamped as theirs, their lists show only their
+  own, and another user's workspace answers 404 to them.
 - No header, an unverifiable header, an expired token, or no
   ``SUPABASE_URL`` at all all mean "anonymous" (``owner_id`` is
-  None). Anonymous callers may access only unowned workspaces
-  (``owner_id IS NULL``) — never a signed-in user's private
-  workspace. Omitting or invalidating the token must not widen
-  access. Verification failure is never an API error.
+  None). Anonymous callers see no workspace data at all and
+  cannot create subjects (401); unowned rows from before
+  accounts are visible to nobody. Omitting or invalidating the
+  token must not widen access. Verification failure is never an
+  API error on reads.
 
 There is no password handling here: sign-in happens directly
 between the browser and Supabase Auth (frontend/src/auth.js); this
@@ -119,8 +119,8 @@ def verify_access_token(token: str) -> str | None:
 
 def current_user_id(request: Request) -> str | None:
     """FastAPI dependency: the verified caller's user id, or None
-    for anonymous requests. None scopes access to unowned
-    workspaces only (see the module docstring)."""
+    for anonymous requests. None scopes access to no workspace
+    data at all (see the module docstring)."""
     if not auth_enabled():
         return None
     header = request.headers.get("authorization") or ""

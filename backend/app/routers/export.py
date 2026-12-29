@@ -24,9 +24,8 @@ downloads, assembled only from what is actually stored:
   ``latest_generated`` — the most recently stored payload of each
   kind for the workspace.
 
-Ownership (Gap 5) matches every other router: another user's
-workspace is a 404 here too, and for anonymous callers every owned
-workspace is.
+Ownership matches every other router: another user's workspace
+is a 404 here too, and for anonymous callers every workspace is.
 
 Batch 4, runner-up 4 adds a third download:
 
@@ -44,7 +43,7 @@ import re
 import wave
 from datetime import datetime, timezone
 
-from fastapi import APIRouter, Depends, HTTPException
+from fastapi import APIRouter, Depends, HTTPException, Query
 from fastapi.responses import PlainTextResponse, Response
 
 from ..repositories import get_repository
@@ -171,18 +170,19 @@ def export_study_pack(workspace_id: str,
 @router.get("/audio-overview")
 def export_audio_overview(workspace_id: str,
                           document_id: str | None = None,
+                          count: int = Query(default=5, ge=1, le=20),
                           user_id: str | None = Depends(current_user_id)):
     repo = get_repository()
     workspace = _visible_workspace(workspace_id, user_id)
     if document_id and not any(d["id"] == document_id
                                 for d in repo.list_documents(workspace_id, owner_id=user_id)):
         raise HTTPException(404, "Document not found in this workspace")
-    # The generate route caches by count; the app always generates
-    # with the default count, and a script stored under any other
-    # count is found via latest_generated — accepted only when its
-    # recorded scope matches this request exactly.
+    # The generate route caches by the count the user chose; the
+    # caller passes that count here. A script stored under any
+    # other count is found via latest_generated — accepted only
+    # when its recorded scope matches this request exactly.
     stored = repo.get_generated(workspace_id, document_id,
-                                "audio_overview", 5, owner_id=user_id)
+                                "audio_overview", count, owner_id=user_id)
     if stored is None:
         latest = repo.latest_generated(workspace_id, "audio_overview",
                                        owner_id=user_id)

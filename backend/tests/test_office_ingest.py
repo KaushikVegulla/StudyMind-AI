@@ -28,6 +28,8 @@ import zipfile
 import pytest
 from fastapi.testclient import TestClient
 
+from conftest import TEST_USER_ID
+
 from app.main import app
 from app.repositories import get_repository
 
@@ -57,7 +59,7 @@ MD_TEXT = (
 
 def _workspace(name="Office Tests"):
     repo = get_repository()
-    return repo.create_workspace(name, "isolated")
+    return repo.create_workspace(name, "isolated", owner_id=TEST_USER_ID)
 
 
 def _upload(ws_id, filename, data, mime="application/octet-stream"):
@@ -197,7 +199,7 @@ def test_empty_txt_warns_and_stores_no_chunks():
     body = r.json()
     assert body["chunk_count"] == 0
     assert "No readable text" in body["warning"]
-    assert get_repository().list_chunks(ws["id"]) == []
+    assert get_repository().list_chunks(ws["id"], owner_id=TEST_USER_ID) == []
 
 
 # -- DOCX ---------------------------------------------------------------------
@@ -228,7 +230,7 @@ def test_docx_upload_order_table_and_citation():
 
     # Paragraph order (and the table text) survives extraction:
     # the stored chunk text is the concatenation in document order.
-    chunks = get_repository().list_chunks(ws["id"])
+    chunks = get_repository().list_chunks(ws["id"], owner_id=TEST_USER_ID)
     joined = " ".join(c["text"] for c in chunks)
     positions = [joined.index(word)
                  for word in ("Alpha", "Beta", "Gamma", "Nucleus")]
@@ -287,7 +289,7 @@ def test_pptx_slides_become_pages_in_number_order():
 
     # One page per slide, keyed by slide number: 1, 2, 10 — the
     # numeric order, not the lexicographic one.
-    chunks = get_repository().list_chunks(ws["id"])
+    chunks = get_repository().list_chunks(ws["id"], owner_id=TEST_USER_ID)
     by_page = {c["page"]: c["text"] for c in chunks}
     assert set(by_page) == {1, 2, 10}
     assert "osmosis" in by_page[1].lower()

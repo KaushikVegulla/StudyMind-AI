@@ -132,6 +132,6 @@ def health(user_id: str | None = Depends(current_user_id)):
             "persistence": repo.name,
             "embeddings": embedder if embedder else "not_installed",
             "llm_provider": configured_provider() or "not_configured",
-            # Counts are scoped to the caller (anonymous = unowned
-            # only) so health cannot leak other tenants' totals.
+            # Counts are scoped to the caller (anonymous = zero)
+            # so health cannot leak other tenants' totals.
             **repo.counts(owner_id=user_id)}

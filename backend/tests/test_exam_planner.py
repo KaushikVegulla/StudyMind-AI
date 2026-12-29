@@ -27,6 +27,8 @@ from datetime import date, datetime, timedelta, timezone
 import pytest
 from fastapi.testclient import TestClient
 
+from conftest import TEST_USER_ID
+
 from app.main import app
 from app.repositories import get_repository, reset_repository
 from app.repositories.memory import MemoryRepository
@@ -53,31 +55,36 @@ def fresh_repo():
 
 def test_memory_repo_exam_date_roundtrip():
     repo = MemoryRepository()
-    ws = repo.create_workspace("Planner", "repo test")
+    ws = repo.create_workspace("Planner", "repo test", owner_id=TEST_USER_ID)
     assert ws["exam_date"] is None
-    assert repo.get_workspace(ws["id"])["exam_date"] is None
+    assert repo.get_workspace(ws["id"], owner_id=TEST_USER_ID)["exam_date"] is None
 
-    updated = repo.update_workspace(ws["id"], {"exam_date": "2026-12-12"})
+    updated = repo.update_workspace(ws["id"], {"exam_date": "2026-12-12"},
+        owner_id=TEST_USER_ID)
     assert updated["exam_date"] == "2026-12-12"
-    assert repo.get_workspace(ws["id"])["exam_date"] == "2026-12-12"
-    assert repo.list_workspaces()[0]["exam_date"] == "2026-12-12"
+    assert repo.get_workspace(ws["id"],
+        owner_id=TEST_USER_ID)["exam_date"] == "2026-12-12"
+    assert repo.list_workspaces(owner_id=TEST_USER_ID)[0]["exam_date"] == "2026-12-12"
 
     # A partial update touches only the fields it carries.
-    updated = repo.update_workspace(ws["id"], {"name": "Planner II"})
+    updated = repo.update_workspace(ws["id"], {"name": "Planner II"},
+        owner_id=TEST_USER_ID)
     assert updated["name"] == "Planner II"
     assert updated["exam_date"] == "2026-12-12"
 
     # Clearing is an explicit None, and sticks.
-    updated = repo.update_workspace(ws["id"], {"exam_date": None})
+    updated = repo.update_workspace(ws["id"], {"exam_date": None},
+        owner_id=TEST_USER_ID)
     assert updated["exam_date"] is None
-    assert repo.get_workspace(ws["id"])["exam_date"] is None
+    assert repo.get_workspace(ws["id"], owner_id=TEST_USER_ID)["exam_date"] is None
 
     assert repo.update_workspace("nope", {"exam_date": "2026-12-12"}) is None
 
 
 def test_memory_repo_create_with_exam_date():
     repo = MemoryRepository()
-    ws = repo.create_workspace("Dated", "", exam_date="2027-01-15")
+    ws = repo.create_workspace("Dated", "", exam_date="2027-01-15",
+        owner_id=TEST_USER_ID)
     assert ws["exam_date"] == "2027-01-15"
 
 
@@ -87,17 +94,19 @@ def test_postgres_repo_exam_date_roundtrip():
     from app.repositories.postgres import PostgresRepository
 
     repo = PostgresRepository(os.environ["TEST_DATABASE_URL"])
-    ws = repo.create_workspace("PgPlanner", "roundtrip")
+    ws = repo.create_workspace("PgPlanner", "roundtrip", owner_id=TEST_USER_ID)
     try:
         assert ws["exam_date"] is None
         updated = repo.update_workspace(ws["id"],
                                         {"exam_date": "2026-12-12"})
         assert updated["exam_date"] == "2026-12-12"
-        assert repo.get_workspace(ws["id"])["exam_date"] == "2026-12-12"
-        updated = repo.update_workspace(ws["id"], {"exam_date": None})
+        assert repo.get_workspace(ws["id"],
+            owner_id=TEST_USER_ID)["exam_date"] == "2026-12-12"
+        updated = repo.update_workspace(ws["id"], {"exam_date": None},
+            owner_id=TEST_USER_ID)
         assert updated["exam_date"] is None
     finally:
-        repo.delete_workspace(ws["id"])
+        repo.delete_workspace(ws["id"], owner_id=TEST_USER_ID)
 
 
 # -- PATCH endpoint ------------------------------------------------------------
@@ -228,8 +237,8 @@ def test_exam_block_accepts_a_plain_date_object():
 
 def test_endpoint_exam_block_scoped_only():
     repo = get_repository()
-    ws = repo.create_workspace("Scoped", "endpoint test")
-    repo.update_workspace(ws["id"], {"exam_date": "2999-01-01"})
+    ws = repo.create_workspace("Scoped", "endpoint test", owner_id=TEST_USER_ID)
+    repo.update_workspace(ws["id"], {"exam_date": "2999-01-01"}, owner_id=TEST_USER_ID)
 
     r = client.get(f"/api/analytics/overview?workspace_id={ws['id']}")
     assert r.status_code == 200
@@ -245,6 +254,6 @@ def test_endpoint_exam_block_scoped_only():
     assert r.json()["exam"] is None
 
     # A scoped workspace without a date gets no block either.
-    plain = repo.create_workspace("Dateless", "endpoint test")
+    plain = repo.create_workspace("Dateless", "endpoint test", owner_id=TEST_USER_ID)
     r = client.get(f"/api/analytics/overview?workspace_id={plain['id']}")
     assert r.json()["exam"] is None

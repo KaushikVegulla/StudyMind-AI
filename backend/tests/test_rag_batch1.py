@@ -1,3 +1,4 @@
+from conftest import TEST_USER_ID
 import sys, pathlib
 sys.path.insert(0, str(pathlib.Path(__file__).resolve().parents[1]))
 
@@ -55,7 +56,7 @@ def test_bge_model_and_query_prefix():
 
 def _repo_with_chunks():
     repo = MemoryRepository()
-    ws = repo.create_workspace("Data Structures", "test")
+    ws = repo.create_workspace("Data Structures", "test", owner_id=TEST_USER_ID)
     repo.create_document(ws["id"], "dsa.pdf", 2, [
         {"page": 1, "index": 0,
          "text": "A binary search tree keeps keys sorted. Rotations keep it balanced.",
@@ -76,7 +77,7 @@ def test_hybrid_retrieval_fuses_vector_and_keyword(monkeypatch):
     repo, ws = _repo_with_chunks()
     _patch_embeddings(monkeypatch, [1.0, 0.0, 0.0])
     chunks, mode = rag.retrieve("binary search tree rotations",
-                                ws["id"], repo)
+                                ws["id"], repo, owner_id=TEST_USER_ID)
     assert mode.startswith("hybrid")
     assert chunks[0]["text"].startswith("A binary search tree")
     assert "rrf_score" in chunks[0]
@@ -86,7 +87,7 @@ def test_refusal_below_threshold(monkeypatch):
     repo, ws = _repo_with_chunks()
     _patch_embeddings(monkeypatch, [0.0, 0.0, 1.0])
     chunks, mode = rag.retrieve("quantum entanglement tunnelling",
-                                ws["id"], repo)
+                                ws["id"], repo, owner_id=TEST_USER_ID)
     assert chunks == []
     assert mode == "below_threshold"
 

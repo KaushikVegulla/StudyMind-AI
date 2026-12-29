@@ -3,14 +3,12 @@ import ChatPanel from "./components/ChatPanel";
 import GeneratePanel from "./components/GeneratePanel";
 import ProgressPanel from "./components/ProgressPanel";
 import AccountControl from "./components/AccountControl";
-import { getAnalytics, getWorkspaces } from "./api";
+import { createWorkspace, getAnalytics, getWorkspaces } from "./api";
 import { AUTH_CONFIGURED, getSession, onSessionChange } from "./auth";
 
-const FALLBACK = [
-  { id: "local-dsa", name: "Data Structures" },
-  { id: "local-db", name: "Databases" },
-  { id: "local-cloud", name: "Cloud" },
-];
+// Subjects come only from the API, scoped to the signed-in user.
+// There are no built-in subjects: before the API returns (and for
+// anonymous visitors) the subject list is empty.
 
 const TABS = [
   {
@@ -50,11 +48,62 @@ function avatarInitials(email) {
   return letters ? letters.slice(0, 2).toUpperCase() : null;
 }
 
+function CreateSubjectForm({ onCreated }) {
+  const [name, setName] = useState("");
+  const [description, setDescription] = useState("");
+  const [busy, setBusy] = useState(false);
+  const [error, setError] = useState("");
+
+  async function submit(e) {
+    e.preventDefault();
+    if (!name.trim() || busy) return;
+    setBusy(true);
+    setError("");
+    try {
+      const ws = await createWorkspace(name.trim(), description.trim());
+      setName("");
+      setDescription("");
+      onCreated(ws);
+    } catch (err) {
+      setError(err.message || "Could not create the subject");
+    } finally {
+      setBusy(false);
+    }
+  }
+
+  return (
+    <form className="create-subject" onSubmit={submit}>
+      <label>
+        Subject name
+        <input
+          value={name}
+          onChange={(e) => setName(e.target.value)}
+          placeholder="e.g. the subject you are studying"
+          maxLength={80}
+          required
+        />
+      </label>
+      <label>
+        Description (optional)
+        <input
+          value={description}
+          onChange={(e) => setDescription(e.target.value)}
+          placeholder="What this subject covers"
+        />
+      </label>
+      {error && <p className="account-error">{error}</p>}
+      <button type="submit" disabled={busy || !name.trim()}>
+        {busy ? "Creating…" : "Create subject"}
+      </button>
+    </form>
+  );
+}
+
 export default function App() {
-  const [workspaces, setWorkspaces] = useState(FALLBACK);
-  const [active, setActive] = useState(FALLBACK[0].id);
+  const [workspaces, setWorkspaces] = useState([]);
+  const [active, setActive] = useState(null);
   // Bumped on sign in/out so the workspace list reloads scoped to
-  // the new caller (their own + the shared legacy subjects).
+  // the new caller (only their own subjects).
   const [sessionTick, setSessionTick] = useState(0);
   // Bumped when study data changes (cards generated or reviewed,
   // documents added or removed) so the badge and Progress reload.
@@ -65,30 +114,54 @@ export default function App() {
   // Workspace-scoped analytics for the active subject: feeds the
   // app bar's exam mini-line and the Progress tab's due badge.
   const [overview, setOverview] = useState(null);
-  // False until the first workspace fetch settles: until then the
-  // FALLBACK subjects are only a guess, so the chips show a loading
-  // placeholder instead of subjects that may not exist.
+  // False until the workspace fetch for the current session
+  // settles: until then no subject is shown at all.
   const [wsLoaded, setWsLoaded] = useState(false);
+  const [wsError, setWsError] = useState(false);
+  const [addOpen, setAddOpen] = useState(false);
 
   const askScrollRef = useRef(null);
   const materialPaneRef = useRef(null);
   const progressPaneRef = useRef(null);
 
   useEffect(() => onSessionChange((s) => {
+    // Clear the previous caller's subjects immediately, before
+    // the reload: sign-in, sign-out and user switches must never
+    // show stale chips or keep a stale active subject (the panes
+    // unmount while active is null, clearing their state too).
     setSession(s);
+    setWorkspaces([]);
+    setActive(null);
+    setOverview(null);
+    setWsLoaded(false);
+    setWsError(false);
+    setAddOpen(false);
     setSessionTick((t) => t + 1);
   }), []);
 
   useEffect(() => {
+    let cancelled = false;
     getWorkspaces()
       .then((ws) => {
+        if (cancelled) return;
+        const list = Array.isArray(ws) ? ws : [];
+        setWorkspaces(list);
+        setActive(list.length ? list[0].id : null);
+        setWsError(false);
         setWsLoaded(true);
-        if (ws.length) { setWorkspaces(ws); setActive(ws[0].id); }
       })
-      .catch(() => setWsLoaded(true));
+      .catch(() => {
+        if (cancelled) return;
+        setWorkspaces([]);
+        setActive(null);
+        setWsError(true);
+        setWsLoaded(true);
+      });
+    return () => { cancelled = true; };
   }, [sessionTick]);
 
   useEffect(() => {
+    if (!active) { setOverview(null); return undefined; }
     let cancelled = false;
     getAnalytics(active)
       .then((d) => { if (!cancelled) setOverview(d); })
@@ -101,7 +174,15 @@ export default function App() {
   // the Progress panel reloads and shows the new countdown.
   const handleWorkspaceUpdated = (updated) => {
     setWorkspaces((list) => list.map((w) => (w.id === updated.id ? updated : w)));
-    setSessionTick((t) => t + 1);
+    setDataTick((t) => t + 1);
+  };
+
+  const handleWorkspaceCreated = (ws) => {
+    setWorkspaces((list) => [...list, ws]);
+    setActive(ws.id);
+    setWsLoaded(true);
+    setWsError(false);
+    setAddOpen(false);
   };
 
   const bumpData = () => setDataTick((t) => t + 1);
@@ -213,8 +294,8 @@ export default function App() {
                   <AccountControl />
                   {!AUTH_CONFIGURED && (
                     <p className="hint">
-                      Accounts are not enabled on this deployment —
-                      StudyMind is working anonymously, as before.
+                      Accounts are not enabled on this deployment,
+                      so subjects cannot be created or loaded here.
                     </p>
                   )}
                 </div>
@@ -223,6 +304,81 @@ export default function App() {
           </div>
         </header>
 
+        {!wsLoaded ? (
+          <div className="panes">
+            <div className="pane-inner empty-state">
+              <p className="mode">Loading your subjects…</p>
+            </div>
+          </div>
+        ) : wsError ? (
+          <div className="panes">
+            <div className="pane-inner empty-state">
+              <h2>Could not load your subjects</h2>
+              <p className="hint">
+                The backend could not be reached. It may be waking
+                up — wait a moment and try again.
+              </p>
+              <button
+                type="button"
+                onClick={() => {
+                  setWsLoaded(false);
+                  setWsError(false);
+                  setSessionTick((t) => t + 1);
+                }}
+              >
+                Retry
+              </button>
+            </div>
+          </div>
+        ) : !active ? (
+          <div className="panes">
+            <div className="pane-inner empty-state">
+              {session ? (
+                <>
+                  <h2>Create your first subject</h2>
+                  <p className="hint">
+                    Subjects hold your own material. Create one to
+                    start uploading notes and asking questions.
+                  </p>
+                  <CreateSubjectForm onCreated={handleWorkspaceCreated} />
+                </>
+              ) : (
+                <>
+                  <h2>Sign in to StudyMind</h2>
+                  <p className="hint">
+                    Your subjects and material belong to your
+                    account. Sign in to create a subject and start
+                    studying.
+                  </p>
+                  {AUTH_CONFIGURED ? (
+                    <AccountControl />
+                  ) : (
+                    <p className="hint">
+                      Accounts are not enabled on this deployment,
+                      so subjects cannot be created or loaded here.
+                    </p>
+                  )}
+                </>
+              )}
+            </div>
+          </div>
+        ) : (
+        <>
+        {session && (
+          <div className="add-subject-bar">
+            <button
+              type="button"
+              className="text-link"
+              aria-expanded={addOpen}
+              onClick={() => setAddOpen((o) => !o)}
+            >
+              {addOpen ? "Cancel" : "+ Add subject"}
+            </button>
+            {addOpen && (
+              <CreateSubjectForm onCreated={handleWorkspaceCreated} />
+            )}
+          </div>
+        )}
         <div className="panes">
           <section className="pane pane-ask" hidden={tab !== "ask"} aria-label="Ask">
             <ChatPanel
@@ -269,6 +425,8 @@ export default function App() {
             </div>
           </section>
         </div>
+        </>
+        )}
       </div>
     </div>
   );

@@ -21,6 +21,7 @@ export default function ChatPanel({
   const [result, setResult] = useState(null);
   const [busy, setBusy] = useState(false);
   const [note, setNote] = useState("");
+  const [cardCount, setCardCount] = useState(5);
   const inputRef = useRef(null);
 
   async function submit(e) {
@@ -43,7 +44,7 @@ export default function ChatPanel({
   async function makeFlashcards() {
     setNote("Generating flashcards…");
     try {
-      const r = await generate("flashcards", workspaceId);
+      const r = await generate("flashcards", workspaceId, cardCount);
       if (r.detail) {
         setNote(r.detail);
       } else {
@@ -79,6 +80,18 @@ export default function ChatPanel({
               {result.mode && <p className="mode">mode: {result.mode}</p>}
               {result.citations?.map((c, i) => <CitationCard key={i} citation={c} />)}
               <div className="followups">
+                <label>
+                  Cards
+                  <select
+                    value={cardCount}
+                    onChange={(e) => setCardCount(Number(e.target.value))}
+                    aria-label="Number of flashcards to generate"
+                  >
+                    {[5, 10, 15, 20].map((n) => (
+                      <option key={n} value={n}>{n}</option>
+                    ))}
+                  </select>
+                </label>
                 <button type="button" onClick={makeFlashcards}>Make flashcards</button>
               </div>
               {note && <p className="mode">{note}</p>}

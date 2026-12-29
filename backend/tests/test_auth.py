@@ -1,17 +1,19 @@
-"""Batch 4 Gap 5: optional Supabase accounts.
+"""Supabase accounts and workspace ownership.
 
 The contract under test (services/auth.py + the repositories'
 owner_id rules):
 
-- No SUPABASE_URL (the default) or no/invalid/expired token means
-  anonymous — never an error, but anonymous access is scoped to
-  legacy unowned (seeded/demo) workspaces ONLY. Omitting or
-  invalidating the token must never expose a signed-in user's
-  private workspace or its data (the auth-bypass regression suite
-  at the bottom of this file pins every endpoint).
-- A verified token's ``sub`` stamps workspaces its owner creates;
-  lists show own + legacy unowned workspaces; another user's
-  workspace is a 404 to them everywhere (get, delete, upload, chat).
+- Subjects belong to signed-in users. No SUPABASE_URL, or a
+  no/invalid/expired token, means anonymous: anonymous callers
+  see NO workspace data, cannot create subjects (401), and
+  unowned rows from before accounts are visible to nobody.
+  Omitting or invalidating the token must never expose a
+  signed-in user's private workspace or its data (the regression
+  suite at the bottom of this file pins every endpoint).
+- A verified token's ``sub`` stamps workspaces its owner creates
+  (never null); lists show only the caller's own workspaces;
+  another user's workspace is a 404 to them everywhere (get,
+  delete, upload, chat). Nothing is seeded on startup.
 
 Tokens are minted locally: an RSA keypair is generated in-test and
 its public half is served as a JWKS through the same fetch function
@@ -169,18 +171,21 @@ def test_create_stamps_owner_and_owner_can_access():
     assert r.json()["id"] == ws["id"]
 
 
-def test_list_shows_own_plus_legacy_but_not_other_users():
-    legacy = client.get("/api/workspaces").json()
-    assert legacy and all(w["owner_id"] is None for w in legacy)
+def test_list_shows_only_own_not_unowned_or_other_users():
+    from app.repositories import get_repository
+    # An unowned row left over from before accounts: visible to
+    # nobody, signed in or not.
+    legacy = get_repository().create_workspace("Legacy Row", "old")
+    assert legacy["owner_id"] is None
+    assert client.get("/api/workspaces").json() == []
+
     mine = _create(_mint(USER_A), "A only")
     _create(_mint(USER_B), "B only")
 
     a_list = client.get("/api/workspaces",
                         headers=_bearer(_mint(USER_A))).json()
-    a_ids = {w["id"] for w in a_list}
-    assert mine["id"] in a_ids
-    assert {w["id"] for w in legacy} <= a_ids
-    assert all(w["owner_id"] in (None, USER_A) for w in a_list)
+    assert {w["id"] for w in a_list} == {mine["id"]}
+    assert all(w["owner_id"] == USER_A for w in a_list)
 
 
 def test_other_users_workspace_is_404_everywhere():
@@ -202,38 +207,47 @@ def test_other_users_workspace_is_404_everywhere():
                       headers=_bearer(_mint(USER_A))).status_code == 200
 
 
-def test_anonymous_sees_only_unowned_workspaces_when_accounts_on():
+def test_anonymous_sees_no_workspaces_when_accounts_on():
     ws = _create(_mint(USER_A), "A owned")
     # No token at all: the owned workspace is invisible (404, and
-    # absent from the list); only unowned workspaces are exposed.
+    # absent from the list); the list itself is empty.
     assert client.get(f"/api/workspaces/{ws['id']}").status_code == 404
-    listed = client.get("/api/workspaces").json()
-    assert ws["id"] not in {w["id"] for w in listed}
-    assert all(w["owner_id"] is None for w in listed)
-    # Anonymous creation still works and stamps no owner.
-    anon_ws = _create(name="Anon workspace")
-    assert anon_ws["owner_id"] is None
-    assert client.get(f"/api/workspaces/{anon_ws['id']}").status_code == 200
+    assert client.get("/api/workspaces").json() == []
+    # Anonymous creation is refused: subjects need a signed-in owner.
+    r = client.post("/api/workspaces",
+                    json={"name": "Anon workspace", "description": ""})
+    assert r.status_code == 401
+    assert client.get("/api/workspaces").json() == []
 
 
 def test_invalid_and_expired_tokens_are_anonymous_never_errors():
+    # Reads never error: invalid/expired/forged tokens are simply
+    # anonymous, and anonymous sees nothing.
     for token in ("garbage.token.value",
                   _mint(USER_A, expires=timedelta(minutes=-1)),
                   _mint(USER_A, key=OTHER_PEM)):
+        r = client.get("/api/workspaces", headers=_bearer(token))
+        assert r.status_code == 200, r.text
+        assert r.json() == []
+        # Writes are refused, and never stamp a null owner.
         r = client.post("/api/workspaces", headers=_bearer(token),
                         json={"name": "Sneaky", "description": ""})
-        assert r.status_code == 201, r.text
-        assert r.json()["owner_id"] is None
+        assert r.status_code == 401, r.text
 
 
 def test_auth_disabled_ignores_authorization_header(monkeypatch):
+    # With no SUPABASE_URL there is no verified user, so the
+    # product rule still applies: no workspace data, no creation.
     monkeypatch.delenv("SUPABASE_URL", raising=False)
     r = client.post("/api/workspaces",
                     headers={"Authorization": "Bearer whatever"},
                     json={"name": "No accounts", "description": ""})
-    assert r.status_code == 201
-    assert r.json()["owner_id"] is None
-    assert client.get("/api/workspaces").status_code == 200
+    assert r.status_code == 401
+    r = client.get("/api/workspaces")
+    assert r.status_code == 200
+    assert r.json() == []
+    health = client.get("/health").json()
+    assert health["workspaces"] == 0
 
 
 # -- auth-bypass regression suite -----------------------------------------
@@ -336,6 +350,7 @@ def test_private_workspace_and_data_isolated_from_non_owners(headers):
     assert overview["totals"]["chunks"] == 0
     assert overview["flashcards"]["total"] == 0
     health = client.get("/health", headers=headers).json()
+    assert health["workspaces"] == 0
     assert health["documents"] == 0
     assert health["chunks"] == 0
 
@@ -427,46 +442,96 @@ def test_owner_retains_full_access_to_own_workspace_and_data():
                       headers=owner).status_code == 404
 
 
-def test_anonymous_still_accesses_unowned_seeded_workspaces():
+def test_unowned_rows_are_invisible_to_everyone():
+    from app.repositories import get_repository
+    repo = get_repository()
+    legacy = repo.create_workspace("Legacy Row", "pre-accounts")
+    assert legacy["owner_id"] is None
+    repo.create_document(legacy["id"], "legacy.txt", 1, [
+        {"page": 1, "index": 0,
+         "text": "Photosynthesis converts sunlight into glucose.",
+         "embedding": None}])
+    owner = _bearer(_mint(USER_A))
+
+    for headers in ({}, owner):
+        assert client.get("/api/workspaces",
+                          headers=headers).json() == []
+        assert client.get(f"/api/workspaces/{legacy['id']}",
+                          headers=headers).status_code == 404
+        assert client.get(
+            f"/api/documents?workspace_id={legacy['id']}",
+            headers=headers).status_code == 404
+        assert client.get("/api/documents",
+                          headers=headers).json() == []
+        ask = client.post("/api/chat/ask", headers=headers, json={
+            "question": "photosynthesis sunlight",
+            "workspace_id": legacy["id"]})
+        assert ask.status_code == 404
+        unscoped = client.post("/api/chat/ask", headers=headers, json={
+            "question": "photosynthesis sunlight",
+            "workspace_id": None})
+        assert unscoped.json()["mode"] == "no_match"
+        assert "Photosynthesis" not in unscoped.text
+        for kind in ("summary", "flashcards"):
+            r = client.post(f"/api/generate/{kind}", headers=headers,
+                            json={"workspace_id": legacy["id"],
+                                  "count": 2})
+            assert r.status_code == 404, (kind, r.text)
+        assert client.get(
+            f"/api/analytics/overview?workspace_id={legacy['id']}",
+            headers=headers).status_code == 404
+        assert client.get(
+            f"/api/export/study-pack?workspace_id={legacy['id']}",
+            headers=headers).status_code == 404
+        health = client.get("/health", headers=headers).json()
+        assert health["workspaces"] == 0
+        assert health["documents"] == 0
+
+    # Anonymous writes against the unowned row are refused too.
+    upload = client.post(
+        f"/api/documents/upload?workspace_id={legacy['id']}",
+        files={"file": ("evil.txt", b"evil notes", "text/plain")})
+    assert upload.status_code == 404
+    assert client.delete(
+        f"/api/workspaces/{legacy['id']}").status_code == 404
+
+
+def test_restart_never_seeds_subjects():
+    from app.repositories import get_repository, reset_repository
+    # Simulate a backend restart: a fresh repository is empty for
+    # anonymous and signed-in callers alike, every time.
+    for _ in range(2):
+        reset_repository()
+        repo = get_repository()
+        assert repo.list_workspaces() == []
+        assert repo.list_workspaces(owner_id=USER_A) == []
+        assert client.get("/api/workspaces").json() == []
+        assert client.get(
+            "/api/workspaces",
+            headers=_bearer(_mint(USER_A))).json() == []
+
+
+def test_generate_count_is_bounded_and_explicit():
     private = _private_workspace()
-    seeded = client.get("/api/workspaces").json()
-    assert seeded and all(w["owner_id"] is None for w in seeded)
-    assert private["ws"]["id"] not in {w["id"] for w in seeded}
-    seeded_id = seeded[0]["id"]
-
-    assert client.get(f"/api/workspaces/{seeded_id}").status_code == 200
-    doc = _upload({}, seeded_id, filename="public-notes.txt",
-                  text=(b"Photosynthesis converts sunlight water and "
-                        b"carbon dioxide into oxygen and glucose energy. "
-                        b"Chlorophyll in leaves captures the sunlight "
-                        b"that drives photosynthesis in green plants."))
-    docs = client.get(f"/api/documents?workspace_id={seeded_id}").json()
-    assert doc["id"] in {d["id"] for d in docs}
-    ask = client.post("/api/chat/ask", json={
-        "question": "photosynthesis sunlight chlorophyll",
-        "workspace_id": seeded_id})
-    assert ask.status_code == 200
-    assert ask.json()["citations"]
-    for kind in ("summary", "flashcards"):
-        r = client.post(f"/api/generate/{kind}",
-                        json={"workspace_id": seeded_id, "count": 2})
-        assert r.status_code == 200, (kind, r.text)
-    overview = client.get(
-        f"/api/analytics/overview?workspace_id={seeded_id}")
-    assert overview.status_code == 200
-    # …while the private workspace stays invisible throughout.
-    assert client.get(
-        f"/api/workspaces/{private['ws']['id']}").status_code == 404
+    owner = private["owner"]
+    ws_id = private["ws"]["id"]
+    for bad in (0, 21, -1):
+        r = client.post("/api/generate/quiz", headers=owner,
+                        json={"workspace_id": ws_id, "count": bad})
+        assert r.status_code == 422, (bad, r.text)
+    r = client.post("/api/generate/quiz", headers=owner,
+                    json={"workspace_id": ws_id, "count": 3})
+    assert r.status_code == 200, r.text
+    assert len(r.json()["quiz"]) <= 3
 
 
-def test_postgres_owner_predicate_restricts_anonymous_to_unowned():
+def test_postgres_owner_predicate_excludes_anonymous_and_unowned():
     from app.repositories.postgres import PostgresRepository
 
-    assert PostgresRepository._owner_predicate(None) == \
-        ("owner_id is null", ())
+    assert PostgresRepository._owner_predicate(None) == ("false", ())
     assert PostgresRepository._owner_predicate(None, alias="w") == \
-        ("w.owner_id is null", ())
+        ("false", ())
     assert PostgresRepository._owner_predicate(USER_A) == \
-        ("(owner_id is null or owner_id = %s)", (USER_A,))
+        ("owner_id = %s", (USER_A,))
     assert PostgresRepository._owner_predicate(USER_A, alias="w") == \
-        ("(w.owner_id is null or w.owner_id = %s)", (USER_A,))
+        ("w.owner_id = %s", (USER_A,))

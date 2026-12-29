@@ -31,7 +31,6 @@ def get_repository() -> Repository:
         _repo = PostgresRepository(database_url)
     else:
         _repo = MemoryRepository()
-    _repo.seed_if_empty()
     return _repo
 
 

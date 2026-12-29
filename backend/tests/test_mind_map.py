@@ -16,6 +16,8 @@ sys.path.insert(0, str(pathlib.Path(__file__).resolve().parents[1]))
 import pytest
 from fastapi.testclient import TestClient
 
+from conftest import TEST_USER_ID
+
 from app.main import app
 from app.repositories import get_repository, reset_repository
 from app.routers.generate import (MIND_MAP_MAX_CHILDREN,
@@ -40,7 +42,7 @@ def fresh_repo():
 def _workspace_with_doc(sections=("Stack basics",)):
     """One document whose chunks carry the given section headings."""
     repo = get_repository()
-    ws = repo.create_workspace("Mind Map Test", "isolated")
+    ws = repo.create_workspace("Mind Map Test", "isolated", owner_id=TEST_USER_ID)
     chunks = []
     for i, section in enumerate(sections):
         chunks.append({
@@ -162,7 +164,7 @@ def test_scaffold_for_one_document_uses_its_filename(monkeypatch):
 
 def test_mind_map_empty_workspace_is_an_honest_400():
     repo = get_repository()
-    ws = repo.create_workspace("Empty", "nothing uploaded")
+    ws = repo.create_workspace("Empty", "nothing uploaded", owner_id=TEST_USER_ID)
     r = client.post("/api/generate/mind-map", json={"workspace_id": ws["id"]})
     assert r.status_code == 400
     assert "No material uploaded" in r.json()["detail"]
@@ -217,7 +219,7 @@ def test_mind_map_respects_workspace_ownership():
 
 def test_study_pack_includes_a_stored_mind_map():
     repo = get_repository()
-    ws = repo.create_workspace("Export Test", "isolated")
+    ws = repo.create_workspace("Export Test", "isolated", owner_id=TEST_USER_ID)
     repo.create_document(ws["id"], "stacks.pdf", 1, [
         {"page": 1, "index": 0, "text": "A stack is LIFO.",
          "embedding": None}])
@@ -226,7 +228,7 @@ def test_study_pack_includes_a_stored_mind_map():
             {"title": "LIFO order", "children": [
                 {"title": "Push adds to the top"}]},
             {"title": "Stack basics"}]},
-        "mode": "llm", "sources": [1]})
+        "mode": "llm", "sources": [1]}, owner_id=TEST_USER_ID)
 
     r = client.get(f"/api/export/study-pack?workspace_id={ws['id']}")
     assert r.status_code == 200
@@ -240,7 +242,7 @@ def test_study_pack_includes_a_stored_mind_map():
 
 def test_study_pack_omits_mind_map_when_none_stored():
     repo = get_repository()
-    ws = repo.create_workspace("No Map", "isolated")
+    ws = repo.create_workspace("No Map", "isolated", owner_id=TEST_USER_ID)
     repo.create_document(ws["id"], "stacks.pdf", 1, [
         {"page": 1, "index": 0, "text": "A stack is LIFO.",
          "embedding": None}])

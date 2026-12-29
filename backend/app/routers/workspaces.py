@@ -49,8 +49,8 @@ class WorkspacePatch(BaseModel):
 
 # The user_id dependency is the verified Supabase caller, or None
 # when accounts are off / the request is anonymous — in which case
-# only unowned (legacy/seeded) workspaces are visible; owned ones
-# answer 404 (services/auth.py documents the rules).
+# no workspaces are visible and writes are refused
+# (services/auth.py documents the rules).
 
 @router.get("")
 def list_workspaces(user_id: str | None = Depends(current_user_id)):
@@ -60,6 +60,12 @@ def list_workspaces(user_id: str | None = Depends(current_user_id)):
 @router.post("", status_code=201)
 def create_workspace(body: WorkspaceIn,
                      user_id: str | None = Depends(current_user_id)):
+    # Subjects belong to a signed-in user. Anonymous creation is
+    # refused whether accounts are enabled or not: with no
+    # verified user there is nobody to own the workspace, and an
+    # unowned workspace would be invisible to everyone anyway.
+    if user_id is None:
+        raise HTTPException(401, "Sign in to create a subject")
     return get_repository().create_workspace(body.name, body.description,
                                              owner_id=user_id)
 

@@ -105,7 +105,12 @@ def main() -> int:
         _use_fallback_embedder()
 
     repo = MemoryRepository()
-    ws = repo.create_workspace("Golden set fixture", "eval")
+    # Eval-only fixture owner: subjects belong to a user, and the
+    # harness acts as that user. This workspace exists only in
+    # this process's in-memory repository, never in the product.
+    eval_owner = "eval-fixture-owner"
+    ws = repo.create_workspace("Golden set fixture", "eval",
+                               owner_id=eval_owner)
     doc_ids = _load_corpus(repo, ws["id"], use_real)
 
     golden = json.loads((HERE / "golden_set.json").read_text(encoding="utf-8"))
@@ -115,7 +120,7 @@ def main() -> int:
     precision_total = 0.0
     for item in golden:
         chunks, mode = rag.retrieve(item["question"], ws["id"], repo,
-                                    top_k=TOP_K)
+                                    top_k=TOP_K, owner_id=eval_owner)
         expected_id = doc_ids[item["document"]]
         recall = any(c["document_id"] == expected_id for c in chunks)
         citation_ok = False

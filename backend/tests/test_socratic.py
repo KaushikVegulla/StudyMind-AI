@@ -14,6 +14,8 @@ sys.path.insert(0, str(pathlib.Path(__file__).resolve().parents[1]))
 
 from fastapi.testclient import TestClient
 
+from conftest import TEST_USER_ID
+
 from app.main import app
 from app.repositories import get_repository
 from app.services import llm, rag
@@ -24,7 +26,7 @@ client = TestClient(app)
 def _workspace_with_doc(text="A stack is a LIFO structure. Push adds an "
                              "item and pop removes the top item."):
     repo = get_repository()
-    ws = repo.create_workspace("Socratic Test", "isolated")
+    ws = repo.create_workspace("Socratic Test", "isolated", owner_id=TEST_USER_ID)
     doc = repo.create_document(ws["id"], "socratic.pdf", 1, [
         {"page": 1, "index": 0, "text": text, "embedding": None},
     ])

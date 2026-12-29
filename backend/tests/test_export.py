@@ -33,7 +33,7 @@ def fresh_repo():
     reset_repository()
 
 
-def _workspace(name="Operating Systems", owner_id=None):
+def _workspace(name="Operating Systems", owner_id=USER_A):
     return get_repository().create_workspace(name, "export test",
                                              owner_id=owner_id)
 
@@ -113,13 +113,14 @@ def _seed_full_workspace():
     # them without knowing which count a past generation used.
     repo.save_generated(ws["id"], None, "summary", 5,
                         {"summary": "Deadlocks need four conditions.",
-                         "mode": "llm", "sources": [1]})
+                         "mode": "llm", "sources": [1]},
+                        owner_id=USER_A)
     repo.save_generated(ws["id"], None, "quiz", 7,
                         {"quiz": [{"question": "Which is a deadlock "
                                                "condition?",
                                    "options": ["Circular wait", "Preemption"],
                                    "answer": "Circular wait"}],
-                         "mode": "llm"})
+                         "mode": "llm"}, owner_id=USER_A)
     return ws
 
 
