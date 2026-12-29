@@ -1,8 +1,9 @@
-import { useEffect, useRef, useState } from "react";
+import { useCallback, useEffect, useRef, useState } from "react";
 import ChatPanel from "./components/ChatPanel";
 import GeneratePanel from "./components/GeneratePanel";
 import ProgressPanel from "./components/ProgressPanel";
 import AccountControl from "./components/AccountControl";
+import TutorialProvider, { TutorialReplayButton } from "./tutorial/TutorialProvider";
 import { createWorkspace, getAnalytics, getWorkspaces } from "./api";
 import { AUTH_CONFIGURED, getSession, onSessionChange } from "./auth";
 
@@ -72,7 +73,7 @@ function CreateSubjectForm({ onCreated }) {
   }
 
   return (
-    <form className="create-subject" onSubmit={submit}>
+    <form className="create-subject" data-tutorial="create-subject" onSubmit={submit}>
       <label>
         Subject name
         <input
@@ -221,6 +222,14 @@ export default function App() {
     return () => document.removeEventListener("keydown", onKey);
   }, [accountOpen]);
 
+  // Tutorial steps spotlight real surfaces: prepare the tab/form
+  // a step points at before it is measured.
+  const prepareTutorialStep = useCallback((stepId) => {
+    if (stepId === "create-subject" && workspaces.length >= 1) setAddOpen(false);
+    if (stepId === "add-notes") setTab("material");
+    if (stepId === "ask") setTab("ask");
+  }, [workspaces.length]);
+
   const activeWorkspace = workspaces.find((w) => w.id === active);
   // Only trust the overview when it describes the ACTIVE subject:
   // while the fetch for a newly picked subject is in flight, the
@@ -233,6 +242,13 @@ export default function App() {
   const initials = avatarInitials(session?.user?.email);
 
   return (
+    <TutorialProvider
+      signedIn={Boolean(session)}
+      userId={session?.user?.id || null}
+      workspaceCount={workspaces.length}
+      wsLoaded={wsLoaded && !wsError}
+      onPrepareStep={prepareTutorialStep}
+    >
     <div className="app">
       <nav className="mainnav" role="tablist" aria-label="Main">
         {TABS.map((t) => (
@@ -257,7 +273,7 @@ export default function App() {
 
       <div className="main-col">
         <header className="appbar">
-          <div className="logo">Study<span>Mind</span></div>
+          <div className="logo" data-tutorial="welcome">Study<span>Mind</span></div>
           <div className="exam-mini">
             {exam && exam.status !== "passed" ? (
               <>
@@ -303,6 +319,9 @@ export default function App() {
                 />
                 <div className="account-popover" role="dialog" aria-label="Account">
                   <AccountControl />
+                  {session && (
+                    <TutorialReplayButton onStart={() => setAccountOpen(false)} />
+                  )}
                   {!AUTH_CONFIGURED && (
                     <p className="hint">
                       Accounts are not enabled on this deployment,
@@ -380,6 +399,7 @@ export default function App() {
             <button
               type="button"
               className="text-link"
+              data-tutorial="add-subject"
               aria-expanded={addOpen}
               onClick={() => setAddOpen((o) => !o)}
             >
@@ -440,5 +460,6 @@ export default function App() {
         )}
       </div>
     </div>
+    </TutorialProvider>
   );
 }

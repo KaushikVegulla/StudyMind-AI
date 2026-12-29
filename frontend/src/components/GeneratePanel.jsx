@@ -231,6 +231,7 @@ export default function GeneratePanel({
 
       <div
         className={`dropzone${dragOver ? " over" : ""}`}
+        data-tutorial="add-notes"
         onDragOver={(e) => { e.preventDefault(); setDragOver(true); }}
         onDragLeave={() => setDragOver(false)}
         onDrop={onDrop}

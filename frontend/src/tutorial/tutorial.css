@@ -1,0 +1,144 @@
+/* Tutorial spotlight tour — CSS only, no animation library. */
+.tutorial-layer {
+  position: fixed;
+  inset: 0;
+  z-index: 90;
+  pointer-events: none;
+}
+
+.tutorial-highlight {
+  position: fixed;
+  border-radius: 14px;
+  box-shadow: 0 0 0 9999px rgba(10, 14, 12, 0.55);
+  outline: 2px solid var(--accent);
+  outline-offset: 2px;
+  /* Rect snaps: animated geometry repaints the huge box-shadow. */
+  pointer-events: none;
+}
+
+.tutorial-card {
+  position: fixed;
+  z-index: 91;
+  width: min(340px, calc(100vw - 32px));
+  background: var(--surface);
+  color: var(--ink);
+  border: 1px solid var(--line);
+  border-radius: var(--radius);
+  box-shadow: 0 18px 48px rgba(0, 0, 0, 0.28);
+  padding: 18px;
+  max-height: calc(100dvh - 32px);
+  overflow-y: auto;
+  pointer-events: auto;
+  animation: tutorial-card-in 200ms ease;
+}
+
+.tutorial-card-centred {
+  top: 50%;
+  left: 50%;
+  transform: translate(-50%, -50%);
+  animation: none;
+}
+
+@keyframes tutorial-card-in {
+  from { opacity: 0; }
+  to { opacity: 1; }
+}
+
+.tutorial-card h2 {
+  margin: 0 0 8px;
+  font-size: 18px;
+}
+
+.tutorial-card p {
+  margin: 0;
+  line-height: 1.55;
+  color: var(--muted);
+  font-size: 14px;
+}
+
+.tutorial-dots {
+  display: flex;
+  gap: 6px;
+  margin: 14px 0 4px;
+}
+
+.tutorial-dots span {
+  width: 8px;
+  height: 8px;
+  border-radius: 999px;
+  background: var(--line);
+  transition: background 200ms ease, transform 200ms ease;
+}
+
+.tutorial-dots span.on {
+  background: var(--accent);
+  transform: scale(1.25);
+}
+
+.tutorial-step-count {
+  font-size: 12px !important;
+}
+
+.tutorial-actions {
+  display: flex;
+  align-items: center;
+  gap: 8px;
+  margin-top: 14px;
+  flex-wrap: wrap;
+}
+
+.tutorial-actions button {
+  min-height: 44px;
+  padding: 10px 16px;
+}
+
+.tutorial-next {
+  margin-left: auto;
+}
+
+.tutorial-skip,
+.tutorial-back {
+  background: transparent;
+  color: var(--muted);
+  border: 1px solid var(--line);
+}
+
+.tutorial-hint {
+  margin-top: 10px !important;
+  font-size: 12.5px !important;
+}
+
+.tutorial-replay {
+  display: block;
+  margin-top: 10px;
+}
+
+/* 599px, not 600px: at exactly 600px the rail layout applies. */
+@media (max-width: 599px) {
+  .tutorial-card {
+    left: 16px !important;
+    right: 16px;
+    top: auto !important;
+    /* Sit above the bottom tab bar (.mainnav: 56px buttons +
+       12px padding + safe-area), never on top of it. */
+    bottom: calc(84px + env(safe-area-inset-bottom)) !important;
+    width: auto;
+    max-height: min(44vh, calc(100dvh - 100px - env(safe-area-inset-bottom)));
+    overflow-y: auto;
+  }
+
+  .tutorial-card-centred {
+    transform: none;
+  }
+}
+
+@media (prefers-reduced-motion: reduce) {
+  .tutorial-highlight,
+  .tutorial-dots span {
+    transition: none;
+  }
+
+  .tutorial-card {
+    animation: none;
+  }
+}
