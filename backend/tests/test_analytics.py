@@ -14,6 +14,8 @@ from datetime import datetime, timedelta, timezone
 
 from fastapi.testclient import TestClient
 
+from conftest import TEST_USER_ID
+
 from app.main import app
 from app.repositories import get_repository, reset_repository
 from app.services.analytics import compute_overview
@@ -103,8 +105,8 @@ def test_streak_no_activity_and_stale_activity_are_zero():
 def test_endpoint_overview_shape_and_workspace_scope():
     reset_repository()
     repo = get_repository()
-    ws = repo.create_workspace("Analytics Test", "gap3")
-    other = repo.create_workspace("Analytics Other", "gap3")
+    ws = repo.create_workspace("Analytics Test", "gap3", owner_id=TEST_USER_ID)
+    other = repo.create_workspace("Analytics Other", "gap3", owner_id=TEST_USER_ID)
     now = datetime.now(timezone.utc)
     saved = repo.save_flashcards(ws["id"], None,
                                  [{"front": "q1", "back": "a1"},
@@ -115,10 +117,11 @@ def test_endpoint_overview_shape_and_workspace_scope():
     # due; q3 never reviewed and due (new cards are due immediately).
     repo.update_flashcard_review(saved[0]["id"], {
         "due_at": _iso(now - timedelta(hours=1)),
-        "last_review_at": _iso(now)})
+        "last_review_at": _iso(now)}, owner_id=TEST_USER_ID)
     repo.update_flashcard_review(saved[1]["id"], {
         "due_at": _iso(now + timedelta(days=3)),
-        "last_review_at": _iso(now - timedelta(days=1))})
+        "last_review_at": _iso(now - timedelta(days=1))},
+        owner_id=TEST_USER_ID)
 
     r = client.get(f"/api/analytics/overview?workspace_id={ws['id']}")
     assert r.status_code == 200

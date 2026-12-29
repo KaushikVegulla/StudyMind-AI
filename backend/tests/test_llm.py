@@ -85,7 +85,8 @@ def test_generate_endpoints_use_llm_json(monkeypatch):
 
     client = TestClient(app)
     repo = get_repository()
-    ws = repo.list_workspaces()[0]
+    ws = repo.create_workspace("LLM Test", "isolated",
+                               owner_id="11111111-1111-1111-1111-111111111111")
     repo.create_document(ws["id"], "gen.pdf", 1, [
         {"page": 1, "index": 0,
          "text": "A B-tree is a self-balancing search tree used in databases.",

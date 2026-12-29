@@ -29,15 +29,8 @@ class MemoryRepository:
         return f"{prefix}_{next(self._ids)}"
 
     # -- lifecycle ---------------------------------------------------------
-    def seed_if_empty(self) -> None:
-        if self.workspaces:
-            return
-        for name, desc in [
-            ("Data Structures", "Data Structures with Competitive Coding - Sem 3"),
-            ("Databases", "Relational and Distributed Databases - Sem 3"),
-            ("Cloud", "Cloud Practitioner AWS notes"),
-        ]:
-            self.create_workspace(name, desc)
+    # No seeding: subjects are created by signed-in users only.
+    # Startup never creates workspaces.
 
     def counts(self, owner_id: str | None = None) -> dict:
         visible = {ws_id for ws_id, ws in self.workspaces.items()
@@ -51,13 +44,13 @@ class MemoryRepository:
     # -- workspaces --------------------------------------------------------
     @staticmethod
     def _visible_to(ws: dict, owner_id: str | None) -> bool:
-        # Anonymous callers (owner_id None: no/invalid token, or
-        # accounts disabled) see ONLY legacy unowned workspaces.
-        # A signed-in caller sees their own plus the unowned ones.
-        # Another user's workspace is hidden from both — omitting
-        # the token must never widen access.
-        return (ws.get("owner_id") is None
-                or ws.get("owner_id") == owner_id)
+        # Only the verified owner sees a workspace. Anonymous
+        # callers (owner_id None: no/invalid token, or accounts
+        # disabled) see nothing, and unowned rows (owner_id IS
+        # NULL, left over from before accounts) are visible to
+        # nobody — omitting the token must never widen access.
+        return (owner_id is not None
+                and ws.get("owner_id") == owner_id)
 
     def _workspace_visible(self, workspace_id: str,
                            owner_id: str | None) -> bool:

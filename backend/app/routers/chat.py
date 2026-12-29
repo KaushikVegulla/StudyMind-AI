@@ -28,8 +28,8 @@ class AskIn(BaseModel):
 def ask(body: AskIn, user_id: str | None = Depends(current_user_id)):
     repo = get_repository()
     # Asking inside a workspace the caller cannot see gets the same
-    # 404 as everywhere else — for anonymous callers too (they see
-    # only unowned workspaces). Retrieval is owner-scoped as well,
+    # 404 as everywhere else — for anonymous callers too (they
+    # see no workspaces). Retrieval is owner-scoped as well,
     # so workspace_id=None cannot leak chunks across owners.
     if body.workspace_id and not repo.get_workspace(
             body.workspace_id, owner_id=user_id):

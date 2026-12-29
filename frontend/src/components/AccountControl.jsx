@@ -4,10 +4,10 @@ import {
   signIn, signOut, signUp,
 } from "../auth";
 
-// Compact account control for the sidebar. Renders nothing when the
-// build has no Supabase config (VITE_SUPABASE_URL /
-// VITE_SUPABASE_ANON_KEY) — accounts are opt-in per deployment, and
-// without them the app is the anonymous app it always was.
+// Compact account control. Renders nothing when the build has no
+// Supabase config (VITE_SUPABASE_URL / VITE_SUPABASE_ANON_KEY) —
+// subjects belong to signed-in users, so without accounts there
+// is no subject data to show.
 export default function AccountControl() {
   const [session, setSession] = useState(getSession());
   const [email, setEmail] = useState("");
@@ -64,9 +64,8 @@ export default function AccountControl() {
         <button disabled={busy || !email || !password}
                 onClick={() => act(signUp)}>Sign up</button>
       </div>
-      <p className="hint">Optional — StudyMind works without an
-        account; signing in makes your subjects yours and syncs them
-        across devices.</p>
+      <p className="hint">Your subjects belong to your account
+        and sync across your devices.</p>
     </div>
   );
 }

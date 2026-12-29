@@ -10,6 +10,8 @@ import pytest
 from fastapi import FastAPI
 from fastapi.testclient import TestClient
 
+from conftest import TEST_USER_ID
+
 from app.main import app
 from app.repositories import get_repository
 from app.repositories.memory import MemoryRepository
@@ -142,7 +144,7 @@ PARENT_TEXT = (
 
 def _repo_with_parent_child():
     repo = MemoryRepository()
-    ws = repo.create_workspace("PC Test", "isolated")
+    ws = repo.create_workspace("PC Test", "isolated", owner_id=TEST_USER_ID)
     parents = chunk_page_text(PARENT_TEXT, page=1, subject="PC Test",
                               document="pc.pdf")
     assert len(parents) == 1
@@ -152,7 +154,7 @@ def _repo_with_parent_child():
 
 def test_children_are_stored_linked_to_parent():
     repo, ws, _doc = _repo_with_parent_child()
-    chunks = repo.list_chunks(ws["id"])
+    chunks = repo.list_chunks(ws["id"], owner_id=TEST_USER_ID)
     parents = [c for c in chunks if not c.get("parent_id")]
     children = [c for c in chunks if c.get("parent_id")]
     assert len(parents) == 1 and len(children) >= 2
@@ -162,7 +164,8 @@ def test_children_are_stored_linked_to_parent():
 
 def test_child_match_returns_parent_context_but_child_citation():
     repo, ws, _doc = _repo_with_parent_child()
-    chunks, _mode = rag.retrieve("charlie delta mechanism", ws["id"], repo)
+    chunks, _mode = rag.retrieve("charlie delta mechanism", ws["id"], repo,
+        owner_id=TEST_USER_ID)
     assert chunks, "expected the child chunk to be retrieved"
     top = chunks[0]
     assert top.get("parent_id"), "top hit should be a child chunk"
@@ -181,10 +184,11 @@ def test_child_match_returns_parent_context_but_child_citation():
 def test_parent_child_flag_off_searches_parents(monkeypatch):
     monkeypatch.setenv("PARENT_CHILD_RETRIEVAL", "off")
     repo = MemoryRepository()
-    ws = repo.create_workspace("PC Off", "isolated")
+    ws = repo.create_workspace("PC Off", "isolated", owner_id=TEST_USER_ID)
     parents = chunk_page_text(PARENT_TEXT, page=1, document="pc.pdf")
     repo.create_document(ws["id"], "pc.pdf", 1, parents)
-    chunks, _mode = rag.retrieve("charlie delta mechanism", ws["id"], repo)
+    chunks, _mode = rag.retrieve("charlie delta mechanism", ws["id"], repo,
+        owner_id=TEST_USER_ID)
     assert chunks and not chunks[0].get("parent_id")
     assert "context_text" not in chunks[0]
 
@@ -201,7 +205,7 @@ def test_searchable_only_drops_parents_with_children():
 
 def _hyde_repo():
     repo = MemoryRepository()
-    ws = repo.create_workspace("HyDE Test", "isolated")
+    ws = repo.create_workspace("HyDE Test", "isolated", owner_id=TEST_USER_ID)
     repo.create_document(ws["id"], "devices.pdf", 1, [
         {"page": 1, "index": 0, "text": "Quantum tunnelling diode behaviour",
          "embedding": [1.0] + [0.0] * 383},
@@ -231,7 +235,7 @@ def test_hyde_embeds_the_hypothetical_answer(monkeypatch):
     monkeypatch.setattr(llm, "generate_text",
                         lambda prompt: "A hypothetical explanation of the device")
     chunks, _mode = rag.retrieve("how does it work",
-                                 ws["id"], repo, hyde=True)
+                                 ws["id"], repo, hyde=True, owner_id=TEST_USER_ID)
     assert seen and "hypothetical" in seen[0]
     assert chunks[0]["text"].startswith("Quantum tunnelling")
 
@@ -244,7 +248,7 @@ def test_hyde_off_embeds_the_raw_question(monkeypatch):
     monkeypatch.setattr(llm, "generate_text",
                         lambda prompt: "A hypothetical explanation")
     chunks, _mode = rag.retrieve("how does it work",
-                                 ws["id"], repo, hyde=False)
+                                 ws["id"], repo, hyde=False, owner_id=TEST_USER_ID)
     assert seen == ["how does it work"]
     assert chunks[0]["text"].startswith("Stack LIFO")
 
@@ -260,7 +264,7 @@ def test_hyde_failure_falls_back_to_normal_retrieval(monkeypatch):
 
     monkeypatch.setattr(llm, "generate_text", boom)
     chunks, _mode = rag.retrieve("how does it work",
-                                 ws["id"], repo, hyde=True)
+                                 ws["id"], repo, hyde=True, owner_id=TEST_USER_ID)
     assert seen == ["how does it work"]
     assert chunks and chunks[0]["text"].startswith("Stack LIFO")
 
@@ -344,7 +348,7 @@ def test_scheduling_grade_mapping_and_engine_selection(monkeypatch):
 def test_fsrs_review_flow_through_api(monkeypatch):
     monkeypatch.delenv("SRS_ENGINE", raising=False)  # fsrs is the default
     repo = get_repository()
-    ws = repo.create_workspace("FSRS API", "isolated")
+    ws = repo.create_workspace("FSRS API", "isolated", owner_id=TEST_USER_ID)
     repo.create_document(ws["id"], "fsrs.pdf", 1, [
         {"page": 1, "index": 0,
          "text": "A stack is a LIFO structure. Push adds an item and "
@@ -433,7 +437,7 @@ def test_docling_failure_falls_back_to_pypdf(monkeypatch):
 
 def test_upload_reports_scanned_pages_and_extractor():
     repo = get_repository()
-    ws = repo.create_workspace("Upload OCR", "isolated")
+    ws = repo.create_workspace("Upload OCR", "isolated", owner_id=TEST_USER_ID)
     r = client.post("/api/documents/upload",
                     params={"workspace_id": ws["id"]},
                     files={"file": ("scan.pdf", _blank_pdf(),
@@ -447,7 +451,7 @@ def test_upload_reports_scanned_pages_and_extractor():
 
 def test_upload_stores_parent_and_child_chunks():
     repo = get_repository()
-    ws = repo.create_workspace("Upload PC", "isolated")
+    ws = repo.create_workspace("Upload PC", "isolated", owner_id=TEST_USER_ID)
     r = client.post(
         "/api/documents/upload", params={"workspace_id": ws["id"]},
         files={"file": ("notes.pdf",
@@ -571,7 +575,7 @@ def test_security_headers_on_responses():
 
 def test_upload_rejects_non_pdf_content():
     repo = get_repository()
-    ws = repo.create_workspace("Upload Validation", "isolated")
+    ws = repo.create_workspace("Upload Validation", "isolated", owner_id=TEST_USER_ID)
     not_pdf = client.post(
         "/api/documents/upload", params={"workspace_id": ws["id"]},
         files={"file": ("fake.pdf", b"this is not a pdf at all",
@@ -587,7 +591,7 @@ def test_upload_rejects_non_pdf_content():
 def test_upload_rejects_oversized_file(monkeypatch):
     monkeypatch.setenv("MAX_UPLOAD_MB", "0.0001")  # about 100 bytes
     repo = get_repository()
-    ws = repo.create_workspace("Upload Size", "isolated")
+    ws = repo.create_workspace("Upload Size", "isolated", owner_id=TEST_USER_ID)
     r = client.post("/api/documents/upload",
                     params={"workspace_id": ws["id"]},
                     files={"file": ("big.pdf", _text_pdf("Some real text."),

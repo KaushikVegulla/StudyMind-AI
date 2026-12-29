@@ -6,6 +6,8 @@ from datetime import datetime, timedelta, timezone
 import pytest
 from fastapi.testclient import TestClient
 
+from conftest import TEST_USER_ID
+
 from app.main import app
 from app.repositories import get_repository
 from app.services import llm, quiz_validation, rag, srs
@@ -16,7 +18,7 @@ client = TestClient(app)
 def _workspace_with_doc(text="A stack is a LIFO structure. Push adds an "
                               "item and pop removes the top item."):
     repo = get_repository()
-    ws = repo.create_workspace("Batch2 Test", "isolated")
+    ws = repo.create_workspace("Batch2 Test", "isolated", owner_id=TEST_USER_ID)
     doc = repo.create_document(ws["id"], "batch2.pdf", 1, [
         {"page": 1, "index": 0, "text": text, "embedding": None},
     ])

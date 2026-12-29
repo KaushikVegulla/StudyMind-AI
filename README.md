@@ -17,7 +17,7 @@ answers **with citations to the exact document, page and chunk** they came
 from — plus summaries, flashcards, quizzes, mind maps and audio overviews
 generated only from your own material.
 
-[🚀 Live Demo](https://studymind-ai-two.vercel.app) •
+[🚀 Live App](https://studymind-ai-two.vercel.app) •
 [📸 Screenshots](#-screenshots) •
 [✨ Features](#-features) •
 [📊 Evaluation](#-evaluation) •
@@ -26,11 +26,13 @@ generated only from your own material.
 
 ---
 
-## 🌐 Live Demo
+## 🌐 Live App
 
 **[studymind-ai-two.vercel.app](https://studymind-ai-two.vercel.app)** — the
 working app, deployed from this repo (`main`): frontend on Vercel, FastAPI
-backend on Render, data in Supabase Postgres.
+backend on Render, data in Supabase Postgres. Subjects belong to
+signed-in users: sign in, create your own subject, and upload your
+material — there are no built-in subjects.
 
 Backend health, checked live:
 [`/health`](https://studymind-backend-9acr.onrender.com/health) returns
@@ -68,10 +70,12 @@ The app has three tabs, one job each:
 
 ## 📸 Screenshots
 
-All screenshots are from the **live app**, on the Statistics workspace, which
-holds exactly one real document: a photo of Kaushik's handwritten Statistics
-notes (`72774_0_svnb.jpg`, OCR'd into 9 chunks). Nothing is staged — ask the
-same question on the live app and you are querying the same page.
+All screenshots are from the **live app**, captured earlier on a
+workspace holding exactly one real document: a photo of handwritten
+notes (`72774_0_svnb.jpg`, OCR'd into 9 chunks). Subjects are now
+created by each signed-in user, so these captures predate that
+change and will be refreshed; the material and answers shown are
+real, not staged.
 
 ### Ask — a cited answer from a handwritten page
 
@@ -120,10 +124,8 @@ events are not logged, so the weekly chart is a lower bound, and that quiz
 attempts are never recorded, so **no quiz scores are shown** rather than
 invented ones.
 
-Set an exam date per subject and a countdown appears here (the Data
-Structures workspace, exam 30 Dec 2026, shows *"22 days left"* in the app bar
-today). No date set — as for Statistics here — no countdown. Nothing is
-inferred.
+Set an exam date per subject and a countdown appears here. No date
+set, no countdown. Nothing is inferred.
 
 ---
 
@@ -131,7 +133,7 @@ inferred.
 
 **Getting material in**
 
-- Subject workspaces (Data Structures, Databases, Cloud, Statistics, …) to organise material
+- Subject workspaces you create yourself, to organise your material
 - PDF upload with per-page parsing, validated by size cap and magic bytes; scanned-image pages are detected and reported instead of silently producing nothing
 - Handwritten-note photos (JPG/PNG) and scanned PDF pages read with Gemini-vision OCR (capped at 10 pages per document; pages it cannot read stay reported — OCR text is never invented)
 - DOCX / PPTX / TXT / MD uploads through the same chunk-and-cite pipeline, parsed with the standard library only; a PPTX slide becomes one page so citations name the slide
@@ -238,7 +240,7 @@ Three design decisions worth knowing:
 │   │   │                        link_ingest, fsrs/srs scheduling, quiz_validation, auth
 │   │   └── repositories/      — Postgres (pgvector) + in-memory, one interface
 │   ├── eval/                  — golden-set harness, fixtures, results.json
-│   ├── tests/                 — 213 tests (see Tests)
+│   ├── tests/                 — 236 tests (see Tests)
 │   └── requirements.txt
 ├── frontend/                  — React + Vite app (Ask / Material / Progress tabs, PWA)
 │   ├── public/                — manifest, service worker, icons
@@ -285,7 +287,7 @@ and search — no code change.
 
 ```bash
 pip install -r backend/requirements.txt pytest
-python -m pytest backend/tests -q   # 213 tests
+python -m pytest backend/tests -q   # 236 passed, 2 skipped
 ```
 
 CI (`.github/workflows/ci.yml`) runs the backend suite, the eval harness in
@@ -296,17 +298,17 @@ injected clocks, so the suite never actually sleeps or spends quota.
 
 ---
 
-## 👤 Accounts & Sync (optional)
+## 👤 Accounts & Sync
 
 Accounts are **off by default** and switch on by configuration alone — the
 anonymous app is unchanged when they are off.
 
 - **Backend:** set `SUPABASE_URL`. Any `Authorization: Bearer <token>` is
   verified against the project's public JWKS with PyJWT; a verified token
-  stamps created workspaces with the owner's id, lists show the user's own
-  workspaces plus the legacy unowned ones, and another user's workspace
-  answers 404 on every route. No token — or an invalid one — means
-  anonymous, never an error.
+  stamps created workspaces with the owner's id, lists show only the
+  user's own workspaces, and another user's workspace answers 404 on
+  every route. No token — or an invalid one — means anonymous: no
+  workspace data is visible and subject creation is refused (401).
 - **Frontend:** build with `VITE_SUPABASE_URL` and `VITE_SUPABASE_ANON_KEY`
   (the project's *publishable* key — the secret key must never be used
   client-side) and a sign-in control appears. Sessions live in

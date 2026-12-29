@@ -55,6 +55,7 @@ export default function GeneratePanel({
   const [docs, setDocs] = useState(null);
   const [docsError, setDocsError] = useState(false);
   const [dragOver, setDragOver] = useState(false);
+  const [count, setCount] = useState(5);
 
   // Never leave the browser voice narrating a workspace the user
   // has navigated away from (or a panel that has unmounted).
@@ -118,13 +119,13 @@ export default function GeneratePanel({
   }
 
   async function run(kind) {
-    const r = await generate(kind, workspaceId);
+    const r = await generate(kind, workspaceId, count);
     setOut(JSON.stringify(r, null, 2));
     if (kind === "flashcards" && !r.detail) onDataChanged?.();
   }
 
   async function runMindMap() {
-    const r = await generate("mind-map", workspaceId);
+    const r = await generate("mind-map", workspaceId, count);
     if (r.mind_map) {
       setMindMap(r);
       setOut("");
@@ -147,7 +148,7 @@ export default function GeneratePanel({
 
   async function runAudioOverview() {
     stopListening();
-    const r = await generate("audio-overview", workspaceId);
+    const r = await generate("audio-overview", workspaceId, count);
     if (r.script) {
       setAudio(r);
       setOut("");
@@ -194,7 +195,7 @@ export default function GeneratePanel({
 
   async function onDownloadAudio() {
     try {
-      await exportAudioOverview(workspaceId);
+      await exportAudioOverview(workspaceId, count);
       setMsg("");
     } catch (e) {
       setMsg(e.message);
@@ -287,6 +288,18 @@ export default function GeneratePanel({
       ))}
 
       <h2 className="sec-label">Generate</h2>
+      <label className="count-row">
+        How many?
+        <select
+          value={count}
+          onChange={(e) => setCount(Number(e.target.value))}
+          aria-label="Number of items to generate"
+        >
+          {[5, 10, 15, 20].map((n) => (
+            <option key={n} value={n}>{n}</option>
+          ))}
+        </select>
+      </label>
       {ACTIONS.map((a) => (
         <button key={a.label} type="button" className="action-row" onClick={a.onClick}>
           {a.label} <small>· {a.sub}</small>

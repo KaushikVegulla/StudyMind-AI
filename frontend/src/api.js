@@ -2,10 +2,9 @@ import { getAccessToken } from "./auth";
 
 const API = import.meta.env.VITE_API_URL || "";
 
-// When accounts are configured and the user is signed in, every API
-// call carries their Supabase access token; the backend verifies it
-// and scopes workspaces by owner. Signed out (or accounts off), this
-// adds nothing and requests are exactly as before.
+// When the user is signed in, every API call carries their
+// Supabase access token; the backend verifies it and scopes
+// workspaces by owner. Signed out, no workspace data is visible.
 async function authHeaders(extra = {}) {
   const token = await getAccessToken();
   return token ? { ...extra, Authorization: `Bearer ${token}` } : extra;
@@ -14,7 +13,26 @@ async function authHeaders(extra = {}) {
 export async function getWorkspaces() {
   const r = await fetch(`${API}/api/workspaces`,
                         { headers: await authHeaders() });
-  if (!r.ok) throw new Error("backend unreachable");
+  if (!r.ok) {
+    const body = await r.json().catch(() => ({}));
+    throw new Error(body.detail || "backend unreachable");
+  }
+  return r.json();
+}
+
+// Create a subject owned by the signed-in user. The backend
+// refuses anonymous creation (401); that error is surfaced to
+// the caller, never treated as success.
+export async function createWorkspace(name, description = "") {
+  const r = await fetch(`${API}/api/workspaces`, {
+    method: "POST",
+    headers: await authHeaders({ "Content-Type": "application/json" }),
+    body: JSON.stringify({ name, description }),
+  });
+  if (!r.ok) {
+    const body = await r.json().catch(() => ({}));
+    throw new Error(body.detail || "subject creation failed");
+  }
   return r.json();
 }
 
@@ -67,11 +85,13 @@ export async function uploadPdf(workspaceId, file) {
   return r.json();
 }
 
-export async function generate(kind, workspaceId) {
+// count is the user's explicit choice from the UI selector;
+// it is always sent, never assumed here.
+export async function generate(kind, workspaceId, count) {
   const r = await fetch(`${API}/api/generate/${kind}`, {
     method: "POST",
     headers: await authHeaders({ "Content-Type": "application/json" }),
-    body: JSON.stringify({ workspace_id: workspaceId, count: 5 }),
+    body: JSON.stringify({ workspace_id: workspaceId, count }),
   });
   return r.json();
 }
@@ -114,9 +134,10 @@ export function exportStudyPack(workspaceId) {
     "studymind-study-pack.md");
 }
 
-export function exportAudioOverview(workspaceId) {
+export function exportAudioOverview(workspaceId, count) {
+  const suffix = count ? `&count=${count}` : "";
   return downloadExport(
-    `/api/export/audio-overview?workspace_id=${workspaceId}`,
+    `/api/export/audio-overview?workspace_id=${workspaceId}${suffix}`,
     "studymind-audio-overview.wav");
 }
 

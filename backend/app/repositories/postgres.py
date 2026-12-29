@@ -52,21 +52,8 @@ class PostgresRepository:
         with self._conn.cursor() as cur:
             cur.execute(sql)
 
-    def seed_if_empty(self) -> None:
-        # Global existence check, deliberately NOT list_workspaces():
-        # that is owner-scoped (anonymous sees only unowned rows), so
-        # a database holding only signed-in users' workspaces would
-        # look "empty" and re-seed the demo subjects.
-        with self._conn.cursor() as cur:
-            cur.execute("select exists(select 1 from workspaces) as any_ws")
-            if cur.fetchone()["any_ws"]:
-                return
-        for name, desc in [
-            ("Data Structures", "Data Structures with Competitive Coding - Sem 3"),
-            ("Databases", "Relational and Distributed Databases - Sem 3"),
-            ("Cloud", "Cloud Practitioner AWS notes"),
-        ]:
-            self.create_workspace(name, desc)
+    # No seeding: subjects are created by signed-in users only.
+    # Startup never creates workspaces; existing rows are untouched.
 
     def counts(self, owner_id: str | None = None) -> dict:
         # Scoped to workspaces visible to the caller, like every
@@ -88,11 +75,12 @@ class PostgresRepository:
             return dict(cur.fetchone())
 
     # -- workspaces ------------------------------------------------------------
-    # Ownership (Batch 4 Gap 5): _owner_predicate is applied on
-    # EVERY workspace-scoped query. A verified caller sees their own
-    # plus legacy unowned rows; anonymous (owner_id None: no/invalid
-    # token, or accounts disabled) sees ONLY unowned rows. There is
-    # no code path where omitting the token drops the predicate.
+    # Ownership: _owner_predicate is applied on EVERY
+    # workspace-scoped query. A verified caller sees only their
+    # own rows; anonymous (owner_id None: no/invalid token, or
+    # accounts disabled) sees nothing, and unowned rows are
+    # visible to nobody. There is no code path where omitting
+    # the token drops the predicate.
     # exam_date is cast to text so it round-trips as the plain
     # "YYYY-MM-DD" string the API uses everywhere; read raw, psycopg
     # would hand back a datetime.date and the JSON shape would differ
@@ -104,13 +92,13 @@ class PostgresRepository:
     def _owner_predicate(owner_id: str | None,
                          alias: str = "") -> tuple[str, tuple]:
         """SQL fragment + params restricting workspaces to those
-        visible to ``owner_id``. Anonymous (None) matches only
-        ``owner_id IS NULL``; a signed-in caller matches unowned
-        plus their own. ``alias`` qualifies the column for joins."""
+        visible to ``owner_id``. Anonymous (None) matches nothing
+        (``false``); a signed-in caller matches only their own
+        rows. ``alias`` qualifies the column for joins."""
         column = f"{alias}.owner_id" if alias else "owner_id"
         if owner_id is None:
-            return f"{column} is null", ()
-        return f"({column} is null or {column} = %s)", (owner_id,)
+            return "false", ()
+        return f"{column} = %s", (owner_id,)
 
     def list_workspaces(self, owner_id: str | None = None) -> list[dict]:
         predicate, params = self._owner_predicate(owner_id)
@@ -235,7 +223,7 @@ class PostgresRepository:
         # Chunks, generated items and flashcards reference the
         # document with ON DELETE CASCADE, so one delete clears all
         # of them. The ownership check runs for anonymous callers
-        # too (unowned workspaces only) — never skipped.
+        # too (anonymous matches nothing) — never skipped.
         predicate, params = self._owner_predicate(owner_id, alias="w")
         with self._conn.cursor() as cur:
             cur.execute(
@@ -447,7 +435,7 @@ class PostgresRepository:
 
     def delete_flashcard(self, flashcard_id: str,
                          owner_id: str | None = None) -> bool:
-        # Ownership check runs for anonymous callers too (unowned
+        # Ownership check runs for anonymous callers too (matches nothing;
         # workspaces only) — never skipped.
         predicate, params = self._owner_predicate(owner_id, alias="w")
         with self._conn.cursor() as cur:

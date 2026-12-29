@@ -44,7 +44,7 @@ router = APIRouter(prefix="/generate", tags=["generate"])
 
 class GenerateIn(BaseModel):
     workspace_id: str
-    count: int = 5
+    count: int = Field(default=5, ge=1, le=20)
     document_id: str | None = None
     force: bool = False
 
@@ -57,8 +57,8 @@ class ReviewIn(BaseModel):
 def _require_visible_workspace(workspace_id: str,
                                user_id: str | None) -> None:
     """404 unless the workspace exists *for this caller* — another
-    user's workspace is not visible, and for anonymous callers no
-    owned workspace is (the generation cache is checked after this,
+    user's workspace is not visible, and for anonymous callers
+    no workspace is (the generation cache is checked after this,
     so cached payloads cannot leak across owners either)."""
     if not get_repository().get_workspace(workspace_id, owner_id=user_id):
         raise HTTPException(404, "Workspace not found")
@@ -219,7 +219,7 @@ def review_flashcard(body: ReviewIn,
                      user_id: str | None = Depends(current_user_id)):
     repo = get_repository()
     # Owner-scoped lookup: a card in a workspace the caller cannot
-    # see (another user's, or any owned workspace for anonymous)
+    # see (another user's, or any workspace for anonymous)
     # is a 404, exactly like a missing card.
     card = repo.get_flashcard(body.flashcard_id, owner_id=user_id)
     if card is None:

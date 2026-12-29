@@ -25,6 +25,8 @@ import io
 import pytest
 from fastapi.testclient import TestClient
 
+from conftest import TEST_USER_ID
+
 from app.main import app
 from app.repositories import get_repository
 from app.services import llm, ocr, pdf_parser
@@ -51,7 +53,7 @@ HANDWRITTEN_TEXT = (
 
 def _workspace(name="OCR Tests"):
     repo = get_repository()
-    return repo.create_workspace(name, "isolated")
+    return repo.create_workspace(name, "isolated", owner_id=TEST_USER_ID)
 
 
 def _scanned_pdf(pages_with_images: int = 1) -> bytes:

@@ -172,7 +172,7 @@ def retrieve(question: str, workspace_id: str | None, repo,
     docstring); the keyword pool always uses the raw question.
 
     ``owner_id`` scopes every pool to workspaces visible to the
-    caller (None = anonymous = unowned only), so an unscoped
+    caller (None = anonymous = nothing visible), so an unscoped
     question can never retrieve another tenant's chunks."""
     vector_hits: list[dict] = []
     if embeddings.embeddings_available():

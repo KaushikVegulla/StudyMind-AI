@@ -3,9 +3,9 @@
 Data shapes are plain dicts, matching the API responses:
 
 - workspace: {"id", "name", "description",
-              "owner_id" (Supabase user id | None — None marks the
-              legacy/shared workspaces from before accounts; see the
-              workspace methods below for the ownership rules),
+              "owner_id" (Supabase user id | None — None marks rows
+              from before accounts, which are visible to nobody;
+              see the workspace methods below for the rules),
               "exam_date" ("YYYY-MM-DD" | None — the optional exam
               date for the light planner, Batch 4 Runner-up 5)}
 - document:  {"id", "workspace_id", "filename", "pages", "chunk_count",
@@ -33,21 +33,21 @@ from typing import Protocol
 class Repository(Protocol):
     name: str
 
-    def seed_if_empty(self) -> None: ...
-    # Counts are scoped like every other read: owner_id=None counts
-    # only unowned workspaces and their documents/chunks.
+    # No seeding method: startup never creates workspaces.
+    # Counts are scoped like every other read: owner_id=None
+    # counts nothing; a signed-in caller counts only their own.
     def counts(self, owner_id: str | None = None) -> dict: ...
 
-    # workspaces — ownership (Batch 4 Gap 5): every method takes an
-    # optional owner_id, the *verified* caller's user id. None means
-    # anonymous (no/invalid token, or accounts disabled) and exposes
-    # ONLY legacy unowned workspaces (owner_id IS NULL) — it must
-    # never disable ownership filtering. With an owner_id: create
-    # stamps it, list returns the caller's own plus legacy unowned
-    # workspaces, and get/update/delete treat another user's (or, for
-    # anonymous, any owned) workspace as missing. The same rule
-    # scopes every document/chunk/flashcard/generated read below:
-    # rows are visible only through a workspace visible to owner_id.
+    # workspaces — ownership: every method takes an optional
+    # owner_id, the *verified* caller's user id. None means
+    # anonymous (no/invalid token, or accounts disabled) and
+    # exposes NOTHING — it must never disable ownership
+    # filtering, and unowned rows (owner_id IS NULL) are visible
+    # to nobody. With an owner_id: create stamps it, list returns
+    # only the caller's own workspaces, and get/update/delete
+    # treat any other workspace as missing. The same rule scopes
+    # every document/chunk/flashcard/generated read below: rows
+    # are visible only through a workspace visible to owner_id.
     def list_workspaces(self, owner_id: str | None = None) -> list[dict]: ...
     def create_workspace(self, name: str, description: str,
                          owner_id: str | None = None,

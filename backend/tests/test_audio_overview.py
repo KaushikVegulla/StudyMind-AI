@@ -25,6 +25,8 @@ import wave
 import pytest
 from fastapi.testclient import TestClient
 
+from conftest import TEST_USER_ID
+
 from app.main import app
 from app.repositories import get_repository, reset_repository
 from app.routers.generate import (AUDIO_SCRIPT_MAX_CHARS,
@@ -56,7 +58,7 @@ def fresh_repo():
 
 def _workspace_with_doc():
     repo = get_repository()
-    ws = repo.create_workspace("Audio Test", "isolated")
+    ws = repo.create_workspace("Audio Test", "isolated", owner_id=TEST_USER_ID)
     doc = repo.create_document(ws["id"], "stacks.pdf", 1, [
         {"page": 1, "index": 0, "section": "Stack basics",
          "text": CHUNK_TEXT, "embedding": None},
@@ -159,7 +161,7 @@ def test_scaffold_prefers_a_stored_summary(monkeypatch):
     repo.save_generated(ws["id"], None, "summary", 5, {
         "summary": "Stacks in one breath: push on top, pop from the "
                    "top, everything in constant time.",
-        "mode": "llm", "sources": [1]})
+        "mode": "llm", "sources": [1]}, owner_id=TEST_USER_ID)
     r = client.post("/api/generate/audio-overview",
                     json={"workspace_id": ws["id"]})
     body = r.json()
@@ -246,7 +248,8 @@ def _mock_tts(monkeypatch, mime_type="audio/L16;codec=pcm;rate=24000",
 def _seed_script(repo, ws, document_id=None):
     repo.save_generated(ws["id"], document_id, "audio_overview", 5, {
         "script": "A stack is a last in, first out structure.",
-        "mode": "llm", "sources": [1], "document_id": document_id})
+        "mode": "llm", "sources": [1], "document_id": document_id},
+        owner_id=TEST_USER_ID)
 
 
 def test_wav_download_wraps_the_tts_pcm(monkeypatch):
