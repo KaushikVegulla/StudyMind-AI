@@ -19,14 +19,56 @@ honestly on the document. ``services/ocr.py`` tries to read them via
 the page's embedded image (``extract_page_image`` below); a page
 whose image cannot be extracted, or whose OCR fails, stays counted
 and contributes no chunks — its text is never invented.
+
+Bounds, so a hostile or broken file cannot blow up ingestion (the
+same caps the Office parser enforces, see ``services/text_caps.py``):
+
+- page count: more than ``MAX_PDF_PAGES`` pages (default 2,000)
+  is refused from the page tree BEFORE any text is extracted — a
+  tiny file can declare a huge number of blank pages;
+- total extracted text: the running total across pages is checked
+  as each page lands against ``MAX_EXTRACTED_TEXT_CHARS``
+  (default 2,000,000); passing it raises
+  ``ExtractedTextTooLargeError`` (router: 413) immediately,
+  without extracting the remaining pages.
 """
 from __future__ import annotations
 
 import io
+import os
+
+from .text_caps import ExtractedTextTooLargeError, check_total_chars
 
 MIN_PAGE_TEXT_CHARS = 20
 
 DEFAULT_EXTRACTOR = "pypdf"
+
+
+def max_pdf_pages() -> int:
+    """Page-count cap per PDF (env ``MAX_PDF_PAGES``, default
+    2,000). Missing/unparsable/non-positive values fall back to
+    the default so a typo cannot disable the cap."""
+    try:
+        value = int(os.getenv("MAX_PDF_PAGES") or 2_000)
+    except ValueError:
+        return 2_000
+    return value if value > 0 else 2_000
+
+
+def _check_page_count(count: int) -> None:
+    if count > max_pdf_pages():
+        raise ExtractedTextTooLargeError(
+            f"This PDF has more than {max_pdf_pages():,} pages, "
+            "over the ingestion limit. Split it into smaller "
+            "documents and upload those.")
+
+
+def check_pages_within_caps(pages: list[dict]) -> None:
+    """Enforce the page/text caps on an already-extracted page
+    list (the docling path, and pages after OCR has filled some
+    in). Raises ``ExtractedTextTooLargeError`` over either cap."""
+    _check_page_count(len(pages))
+    check_total_chars(sum(len(p.get("text") or "") for p in pages))
 
 
 def docling_available() -> bool:
@@ -46,9 +88,17 @@ def _extract_with_pypdf(pdf_bytes: bytes) -> list[dict]:
         reader = PdfReader(io.BytesIO(pdf_bytes))
     except Exception as exc:
         raise ValueError("Could not read this file as a PDF") from exc
+    # Refuse absurd page counts before extracting a single page.
+    _check_page_count(len(reader.pages))
     pages = []
+    total_chars = 0
     for i, page in enumerate(reader.pages, start=1):
-        pages.append({"page": i, "text": page.extract_text() or ""})
+        text = page.extract_text() or ""
+        total_chars += len(text)
+        # Abort as soon as the document total passes the cap;
+        # remaining pages are never extracted.
+        check_total_chars(total_chars)
+        pages.append({"page": i, "text": text})
     return pages
 
 
@@ -85,14 +135,21 @@ def extract_document(pdf_bytes: bytes) -> dict:
 
     The extractor that actually ran is named: "docling" only when
     docling was importable AND succeeded, otherwise "pypdf".
-    Raises ValueError on bad PDFs (from whichever extractor ran last).
+    Raises ValueError on bad PDFs (from whichever extractor ran
+    last) and ExtractedTextTooLargeError when the page-count or
+    total-text cap is exceeded.
     """
     if docling_available():
         try:
-            return {"pages": _extract_with_docling(pdf_bytes),
-                    "extractor": "docling"}
+            pages = _extract_with_docling(pdf_bytes)
         except Exception:
-            pass  # fall through to the default extractor
+            pages = None  # fall through to the default extractor
+        if pages is not None:
+            # Caps apply to whichever extractor ran. Checked
+            # outside the fallback above: an over-cap document is
+            # refused, not re-extracted with pypdf.
+            check_pages_within_caps(pages)
+            return {"pages": pages, "extractor": "docling"}
     return {"pages": _extract_with_pypdf(pdf_bytes),
             "extractor": DEFAULT_EXTRACTOR}
 

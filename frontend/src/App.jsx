@@ -1,10 +1,10 @@
-import { useCallback, useEffect, useRef, useState } from "react";
+import { Component, useCallback, useEffect, useRef, useState } from "react";
 import ChatPanel from "./components/ChatPanel";
 import GeneratePanel from "./components/GeneratePanel";
 import ProgressPanel from "./components/ProgressPanel";
 import AccountControl from "./components/AccountControl";
 import TutorialProvider, { TutorialReplayButton } from "./tutorial/TutorialProvider";
-import { createWorkspace, getAnalytics, getWorkspaces } from "./api";
+import { createWorkspace, getAnalytics, getWorkspaces, readableErrorMessage } from "./api";
 import { AUTH_CONFIGURED, getSession, onSessionChange } from "./auth";
 
 // Subjects come only from the API, scoped to the signed-in user.
@@ -66,7 +66,7 @@ function CreateSubjectForm({ onCreated }) {
       setDescription("");
       onCreated(ws);
     } catch (err) {
-      setError(err.message || "Could not create the subject");
+      setError(readableErrorMessage(err, "Could not create the subject"));
     } finally {
       setBusy(false);
     }
@@ -100,7 +100,62 @@ function CreateSubjectForm({ onCreated }) {
   );
 }
 
+// Last line of defence: a render error anywhere below shows a
+// readable fallback with a way out, never a white screen.
+class ErrorBoundary extends Component {
+  constructor(props) {
+    super(props);
+    this.state = { error: null };
+  }
+
+  static getDerivedStateFromError(error) {
+    return { error };
+  }
+
+  componentDidCatch(error, info) {
+    console.error("StudyMind render error:", error, info);
+  }
+
+  render() {
+    if (!this.state.error) return this.props.children;
+    return (
+      <div className="app">
+        <div className="main-col">
+          <div className="panes">
+            <div className="pane-inner empty-state">
+              <h2>Something went wrong</h2>
+              <p className="hint">
+                {readableErrorMessage(
+                  this.state.error,
+                  "The page hit an unexpected error.")}
+              </p>
+              <p className="hint">
+                Your subjects and material are saved on the server —
+                reloading the page should bring everything back.
+              </p>
+              <button
+                type="button"
+                onClick={() => window.location.reload()}
+              >
+                Reload
+              </button>
+            </div>
+          </div>
+        </div>
+      </div>
+    );
+  }
+}
+
 export default function App() {
+  return (
+    <ErrorBoundary>
+      <AppContent />
+    </ErrorBoundary>
+  );
+}
+
+function AppContent() {
   const [workspaces, setWorkspaces] = useState([]);
   const [active, setActive] = useState(null);
   // Bumped on sign in/out so the workspace list reloads scoped to
@@ -118,24 +173,38 @@ export default function App() {
   // False until the workspace fetch for the current session
   // settles: until then no subject is shown at all.
   const [wsLoaded, setWsLoaded] = useState(false);
-  const [wsError, setWsError] = useState(false);
+  const [wsError, setWsError] = useState("");
   const [addOpen, setAddOpen] = useState(false);
 
+  // The user id the current UI state belongs to. Session events
+  // for the same user (a token refresh) must not wipe the screen;
+  // only an actual identity change — sign-in, sign-out, or
+  // switching accounts — clears it.
+  const prevUserIdRef = useRef(getSession()?.user?.id ?? null);
   const askScrollRef = useRef(null);
   const materialPaneRef = useRef(null);
   const progressPaneRef = useRef(null);
 
   useEffect(() => onSessionChange((s) => {
-    // Clear the previous caller's subjects immediately, before
-    // the reload: sign-in, sign-out and user switches must never
-    // show stale chips or keep a stale active subject (the panes
-    // unmount while active is null, clearing their state too).
     setSession(s);
+    const nextUserId = s?.user?.id ?? null;
+    if (nextUserId === prevUserIdRef.current) {
+      // Same user, new tokens (a refresh): keep workspaces, the
+      // active subject, the overview and every pane exactly as
+      // they are — refreshing a token is not a sign-out.
+      return;
+    }
+    prevUserIdRef.current = nextUserId;
+    // Identity changed: clear the previous caller's subjects
+    // immediately, before the reload — sign-in, sign-out and user
+    // switches must never show stale chips or keep a stale active
+    // subject (the panes unmount while active is null, clearing
+    // their state too).
     setWorkspaces([]);
     setActive(null);
     setOverview(null);
     setWsLoaded(false);
-    setWsError(false);
+    setWsError("");
     setAddOpen(false);
     setSessionTick((t) => t + 1);
   }), []);
@@ -148,7 +217,7 @@ export default function App() {
     if (!session) {
       setWorkspaces([]);
       setActive(null);
-      setWsError(false);
+      setWsError("");
       setWsLoaded(true);
       return undefined;
     }
@@ -159,14 +228,14 @@ export default function App() {
         const list = Array.isArray(ws) ? ws : [];
         setWorkspaces(list);
         setActive(list.length ? list[0].id : null);
-        setWsError(false);
+        setWsError("");
         setWsLoaded(true);
       })
-      .catch(() => {
+      .catch((err) => {
         if (cancelled) return;
         setWorkspaces([]);
         setActive(null);
-        setWsError(true);
+        setWsError(readableErrorMessage(err, "Could not load your subjects"));
         setWsLoaded(true);
       });
     return () => { cancelled = true; };
@@ -193,7 +262,7 @@ export default function App() {
     setWorkspaces((list) => [...list, ws]);
     setActive(ws.id);
     setWsLoaded(true);
-    setWsError(false);
+    setWsError("");
     setAddOpen(false);
   };
 
@@ -344,15 +413,16 @@ export default function App() {
           <div className="panes">
             <div className="pane-inner empty-state">
               <h2>Could not load your subjects</h2>
+              <p className="hint">{wsError}</p>
               <p className="hint">
-                The backend could not be reached. It may be waking
-                up — wait a moment and try again.
+                The backend may be waking up — wait a moment and
+                try again.
               </p>
               <button
                 type="button"
                 onClick={() => {
                   setWsLoaded(false);
-                  setWsError(false);
+                  setWsError("");
                   setSessionTick((t) => t + 1);
                 }}
               >

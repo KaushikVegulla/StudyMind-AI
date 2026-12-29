@@ -1,11 +1,13 @@
 from __future__ import annotations
 
 import json
+import logging
 import os
 
 from dotenv import load_dotenv
-from fastapi import Depends, FastAPI
+from fastapi import Depends, FastAPI, Request
 from fastapi.middleware.cors import CORSMiddleware
+from fastapi.responses import JSONResponse
 
 from .repositories import get_repository
 from .routers import analytics, chat, documents, export, generate, workspaces
@@ -17,9 +19,9 @@ load_dotenv()
 app = FastAPI(title="StudyMind AI", version="0.2.0",
               description="RAG-based AI study assistant - answers with page citations")
 
+logger = logging.getLogger(__name__)
+
 origins = (os.getenv("CORS_ORIGINS") or "http://localhost:5173").split(",")
-app.add_middleware(CORSMiddleware, allow_origins=origins,
-                   allow_methods=["*"], allow_headers=["*"])
 
 # -- security headers -----------------------------------------------------
 # Applied to every response, including errors. The CSP is restrictive
@@ -55,6 +57,74 @@ class SecurityHeadersMiddleware:
             await send(message)
 
         await self.app(scope, receive, send_with_headers)
+
+
+# -- unhandled errors -------------------------------------------------------
+# An unhandled exception must still answer in the API's JSON shape.
+# Starlette's own 500 handling (ServerErrorMiddleware, and an
+# exception_handler(Exception)) sits OUTSIDE every user middleware,
+# so a response produced there carries no CORS headers — the
+# browser then reports a CORS failure and hides the real 500.
+# This middleware therefore sits INSIDE the CORS middleware (see
+# the add_middleware order at the bottom): it catches unhandled
+# exceptions from the routers, logs them server-side with the
+# traceback, and answers a plain JSON 500 that CORS and the
+# security headers then stamp on the way out. No internal detail
+# (exception text, paths, SQL) ever reaches the client.
+class JsonServerErrorMiddleware:
+    """Pure ASGI middleware: unhandled exception -> JSON 500."""
+
+    def __init__(self, app) -> None:
+        self.app = app
+
+    async def __call__(self, scope, receive, send):
+        if scope["type"] != "http":
+            await self.app(scope, receive, send)
+            return
+        response_started = False
+
+        async def tracking_send(message):
+            nonlocal response_started
+            if message["type"] == "http.response.start":
+                response_started = True
+            await send(message)
+
+        try:
+            await self.app(scope, receive, tracking_send)
+        except Exception:
+            logger.exception(
+                "Unhandled error handling %s %s",
+                scope.get("method", "?"), scope.get("path", "?"))
+            if response_started:
+                # Headers (and possibly part of the body) are
+                # already on the wire; a fresh 500 cannot replace
+                # them, so let the server abort the response.
+                raise
+            body = json.dumps(
+                {"detail": "Internal server error"}).encode()
+            await send({
+                "type": "http.response.start",
+                "status": 500,
+                "headers": [
+                    (b"content-type", b"application/json"),
+                    (b"content-length", str(len(body)).encode()),
+                ],
+            })
+            await send({"type": "http.response.body", "body": body})
+
+
+@app.exception_handler(Exception)
+async def unhandled_exception_handler(request: Request,
+                                      exc: Exception) -> JSONResponse:
+    """Backstop for errors raised OUTSIDE JsonServerErrorMiddleware
+    (in the CORS/security middleware themselves): still JSON, still
+    no internal detail, still logged. Router errors never reach
+    here — the middleware inside CORS answers those so the 500
+    carries CORS headers."""
+    logger.exception("Unhandled error handling %s %s",
+                     request.method, request.url.path)
+    return JSONResponse(status_code=500,
+                        content={"detail": "Internal server error"})
 
 
 # -- rate limiting ----------------------------------------------------------
@@ -110,7 +180,19 @@ class RateLimitMiddleware:
         await send({"type": "http.response.body", "body": body})
 
 
+# Middleware order (first added = innermost, last added =
+# outermost; requests travel outermost-first):
+#   SecurityHeaders -> CORS -> JsonServerError -> RateLimit -> app
+# Security headers stamp every response including errors; CORS
+# wraps the error/rate-limit responses so a 429 or a JSON 500
+# carries CORS headers instead of looking like a CORS failure in
+# the browser; the JSON-500 catcher sits inside CORS for exactly
+# that reason (Starlette's ServerErrorMiddleware is outermost of
+# all and cannot provide it).
 app.add_middleware(RateLimitMiddleware)
+app.add_middleware(JsonServerErrorMiddleware)
+app.add_middleware(CORSMiddleware, allow_origins=origins,
+                   allow_methods=["*"], allow_headers=["*"])
 app.add_middleware(SecurityHeadersMiddleware)
 
 app.include_router(workspaces.router, prefix="/api")

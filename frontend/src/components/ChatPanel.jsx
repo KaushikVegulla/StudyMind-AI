@@ -1,5 +1,5 @@
 import { useRef, useState } from "react";
-import { askQuestion, generate } from "../api";
+import { askQuestion, generate, readableErrorMessage } from "../api";
 import CitationCard from "./CitationCard";
 import SubjectChips from "./SubjectChips";
 
@@ -21,16 +21,27 @@ export default function ChatPanel({
   const [result, setResult] = useState(null);
   const [busy, setBusy] = useState(false);
   const [note, setNote] = useState("");
+  const [askError, setAskError] = useState("");
+  const [makingCards, setMakingCards] = useState(false);
   const [cardCount, setCardCount] = useState(5);
   const inputRef = useRef(null);
 
   async function submit(e) {
     e.preventDefault();
-    if (!question.trim()) return;
+    if (!question.trim() || busy) return;
     setBusy(true);
     setNote("");
-    try { setResult(await askQuestion(question, workspaceId, style, hyde)); }
-    finally { setBusy(false); }
+    setAskError("");
+    try {
+      setResult(await askQuestion(question, workspaceId, style, hyde));
+    } catch (err) {
+      // Clear the previous answer: a stale result left on screen
+      // would look like the answer to the question that just failed.
+      setResult(null);
+      setAskError(readableErrorMessage(err, "Could not get an answer"));
+    } finally {
+      setBusy(false);
+    }
   }
 
   function usePrompt(text) {
@@ -42,17 +53,17 @@ export default function ChatPanel({
   // from the workspace material. The cards are saved server-side
   // and studied under Material → Review due.
   async function makeFlashcards() {
+    if (makingCards) return;
+    setMakingCards(true);
     setNote("Generating flashcards…");
     try {
-      const r = await generate("flashcards", workspaceId, cardCount);
-      if (r.detail) {
-        setNote(r.detail);
-      } else {
-        setNote("Flashcards saved — find them under Material → Review due.");
-        onDataChanged?.();
-      }
-    } catch {
-      setNote("Could not generate flashcards — the backend could not be reached.");
+      await generate("flashcards", workspaceId, cardCount);
+      setNote("Flashcards saved — find them under Material → Review due.");
+      onDataChanged?.();
+    } catch (err) {
+      setNote(readableErrorMessage(err, "Could not generate flashcards"));
+    } finally {
+      setMakingCards(false);
     }
   }
 
@@ -74,6 +85,9 @@ export default function ChatPanel({
               </button>
             ))}
           </div>
+          {askError && (
+            <p className="account-error" role="alert">{askError}</p>
+          )}
           {result && (
             <div className="answer">
               <p className="answer-text">{result.answer}</p>
@@ -84,6 +98,7 @@ export default function ChatPanel({
                   Cards
                   <select
                     value={cardCount}
+                    disabled={makingCards}
                     onChange={(e) => setCardCount(Number(e.target.value))}
                     aria-label="Number of flashcards to generate"
                   >
@@ -92,7 +107,9 @@ export default function ChatPanel({
                     ))}
                   </select>
                 </label>
-                <button type="button" onClick={makeFlashcards}>Make flashcards</button>
+                <button type="button" disabled={makingCards} onClick={makeFlashcards}>
+                  {makingCards ? "Generating…" : "Make flashcards"}
+                </button>
               </div>
               {note && <p className="mode">{note}</p>}
             </div>

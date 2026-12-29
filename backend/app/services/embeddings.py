@@ -35,10 +35,12 @@ load is marked failed for the rest of the process and the next
 backend in the chain is tried instead.
 
 Encoding is memory-bounded: texts are passed to the model in
-batches of ``EMBED_BATCH_SIZE`` (default 16, env-tunable) instead
-of one call for the whole ingest. A single unbounded ONNX batch
-for a large document (169 chunks from one web page) spiked a
-512 MB free-tier instance past its memory limit and crashed it
+batches of ``EMBED_BATCH_SIZE`` (default 16, env-tunable, clamped
+to at most 32 so configuration cannot re-create an unbounded
+batch) instead of one call for the whole ingest. A single
+unbounded ONNX batch for a large document (169 chunks from one
+web page) spiked a 512 MB free-tier instance past its memory
+limit and crashed it
 (2026-12-04, Gap 1.2); batching keeps the peak at one batch's
 activations while the returned vectors stay complete and in
 input order.
@@ -53,8 +55,11 @@ QUERY_PREFIX = "Represent this sentence for searching relevant passages: "
 
 # Texts per model call inside embed_texts. Small enough that one
 # batch's ONNX activations fit comfortably in a 512 MB instance,
-# large enough that per-call overhead stays negligible.
+# large enough that per-call overhead stays negligible. The env
+# override is clamped to MAX_EMBED_BATCH_SIZE: batching is a
+# memory bound, not just a tuning knob.
 DEFAULT_EMBED_BATCH_SIZE = 16
+MAX_EMBED_BATCH_SIZE = 32
 
 _BACKENDS = ("fastembed", "sentence-transformers")
 
@@ -119,10 +124,11 @@ def _load_model(name: str):
 
 def _embed_batch_size() -> int:
     try:
-        return max(1, int(os.getenv("EMBED_BATCH_SIZE")
-                          or DEFAULT_EMBED_BATCH_SIZE))
+        size = int(os.getenv("EMBED_BATCH_SIZE")
+                   or DEFAULT_EMBED_BATCH_SIZE)
     except ValueError:
         return DEFAULT_EMBED_BATCH_SIZE
+    return min(MAX_EMBED_BATCH_SIZE, max(1, size))
 
 
 def _encode_with(name: str, texts: list[str]) -> list[list[float]]:

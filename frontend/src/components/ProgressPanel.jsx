@@ -1,5 +1,5 @@
 import { useCallback, useEffect, useState } from "react";
-import { getAnalytics, updateWorkspace } from "../api";
+import { getAnalytics, readableErrorMessage, updateWorkspace } from "../api";
 
 // Progress overview for the active workspace (Batch 4, Gap 3).
 // Every number comes from GET /api/analytics/overview — stored data
@@ -38,17 +38,18 @@ function weekdayLetter(value) {
 // the user picked is the day that is saved, in every timezone.
 function ExamDateControl({ workspace, onUpdated }) {
   const [value, setValue] = useState(workspace?.exam_date || "");
-  const [failed, setFailed] = useState(false);
+  const [failed, setFailed] = useState("");
 
-  useEffect(() => { setValue(workspace?.exam_date || ""); setFailed(false); },
+  useEffect(() => { setValue(workspace?.exam_date || ""); setFailed(""); },
             [workspace?.id, workspace?.exam_date]);
 
   if (!workspace) return null;
 
   const save = (examDate) => {
     updateWorkspace(workspace.id, { exam_date: examDate })
-      .then((ws) => { setFailed(false); onUpdated?.(ws); })
-      .catch(() => setFailed(true));
+      .then((ws) => { setFailed(""); onUpdated?.(ws); })
+      .catch((e) => setFailed(
+        readableErrorMessage(e, "Could not save the exam date")));
   };
 
   return (
@@ -65,7 +66,7 @@ function ExamDateControl({ workspace, onUpdated }) {
           <button type="button" onClick={() => { setValue(""); save(null); }}>Clear</button>
         )}
       </div>
-      {failed && <p className="mode">Could not save the exam date — the backend could not be reached.</p>}
+      {failed && <p className="mode">{failed}</p>}
     </div>
   );
 }
@@ -109,21 +110,30 @@ export default function ProgressPanel({
   workspaceId, workspace, onWorkspaceUpdated, refreshKey = 0,
 }) {
   const [data, setData] = useState(null);
-  const [failed, setFailed] = useState(false);
+  const [failed, setFailed] = useState("");
 
   const load = useCallback(() => {
     if (!workspaceId) return;
     getAnalytics(workspaceId)
-      .then((d) => { setData(d); setFailed(false); })
-      .catch(() => setFailed(true));
+      .then((d) => { setData(d); setFailed(""); })
+      .catch((e) => setFailed(
+        readableErrorMessage(e, "Progress is unavailable right now")));
   }, [workspaceId, refreshKey]);
 
-  useEffect(() => { setData(null); load(); }, [load]);
+  useEffect(() => { setData(null); setFailed(""); load(); }, [load]);
 
   if (failed) {
     return (
       <div className="progress">
-        <p className="mode">Progress is unavailable right now — the backend could not be reached.</p>
+        <p className="mode">{failed}</p>
+        <div className="row">
+          <button
+            type="button"
+            onClick={() => { setFailed(""); setData(null); load(); }}
+          >
+            Retry
+          </button>
+        </div>
       </div>
     );
   }
@@ -136,14 +146,16 @@ export default function ProgressPanel({
   }
 
   const week = (data.activity?.days || []).slice(-7);
-  const max = Math.max(1, ...week.map((d) => d.cards_reviewed));
+  const max = Math.max(1, ...week.map((d) => d.cards_reviewed || 0));
+  // Optional chaining throughout: a partial analytics payload
+  // renders zeroes, never a white screen.
   const stats = [
-    { label: "Due now", value: data.flashcards.due_now },
-    { label: "Reviewed", value: data.flashcards.reviewed },
-    { label: "Day streak", value: data.streak_days },
-    { label: "Documents", value: data.totals.documents },
-    { label: "Chunks", value: data.totals.chunks },
-    { label: "Flashcards", value: data.flashcards.total },
+    { label: "Due now", value: data.flashcards?.due_now ?? 0 },
+    { label: "Reviewed", value: data.flashcards?.reviewed ?? 0 },
+    { label: "Day streak", value: data.streak_days ?? 0 },
+    { label: "Documents", value: data.totals?.documents ?? 0 },
+    { label: "Chunks", value: data.totals?.chunks ?? 0 },
+    { label: "Flashcards", value: data.flashcards?.total ?? 0 },
   ];
 
   return (
@@ -173,9 +185,11 @@ export default function ProgressPanel({
           {week.map((d) => <span key={d.date}>{weekdayLetter(d.date)}</span>)}
         </div>
       </div>
-      <p className="mode">
-        Latest-review activity, last 7 days shown of the last 14 ({data.activity.timezone}). {data.activity.basis}
-      </p>
+      {data.activity && (
+        <p className="mode">
+          Latest-review activity, last 7 days shown of the last 14 ({data.activity.timezone}). {data.activity.basis}
+        </p>
+      )}
       {data.quiz && !data.quiz.tracked && <p className="mode">{data.quiz.note}</p>}
       <ExamDateControl workspace={workspace} onUpdated={onWorkspaceUpdated} />
       <div className="row">
