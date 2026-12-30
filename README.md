@@ -199,7 +199,7 @@ near-match chunk scores **0.994** cosine similarity against its own text vs
  chunk per page (sentence-snapped, section-aware)
    │   child chunks (~200 chars) link to their parent chunk
    ▼
- embed: bge-small-en-v1.5 (fastembed / ONNX, 384-dim, local, no torch)
+ embed: Gemini gemini-embedding-001 hosted (384-dim), bge-small local fallback
    │
    ▼
  Supabase Postgres + pgvector  ◄── question

@@ -67,6 +67,8 @@ def recording_runtimes(monkeypatch):
     monkeypatch.setitem(sys.modules, "sentence_transformers", st)
     monkeypatch.delenv("EMBEDDINGS_BACKEND", raising=False)
     monkeypatch.delenv("EMBED_BATCH_SIZE", raising=False)
+    # No Gemini key: the auto chain must reach the local runtimes.
+    monkeypatch.delenv("GEMINI_API_KEY", raising=False)
     yield fe, st
     embeddings._models.clear()
     embeddings._load_failed.clear()
@@ -80,7 +82,7 @@ def test_large_input_is_encoded_in_bounded_batches(recording_runtimes):
     # 169 texts = the chunk count of the page that crashed prod.
     vectors = embeddings.embed_texts(_texts(169))
     sizes = [len(c) for c in _RecordingFastEmbed.calls]
-    assert sizes == [16] * 10 + [9]
+    assert sizes == [8] * 21 + [1]
     assert max(sizes) <= embeddings.DEFAULT_EMBED_BATCH_SIZE
     assert len(vectors) == 169
     assert [v[0] for v in vectors] == [float(i) for i in range(169)]
@@ -104,7 +106,7 @@ def test_sentence_transformers_path_is_batched_too(
     monkeypatch.setitem(sys.modules, "fastembed", None)
     vectors = embeddings.embed_texts(_texts(40))
     assert [len(c) for c in _RecordingSentenceTransformer.calls] == \
-        [16, 16, 8]
+        [8, 8, 8, 8, 8]
     assert [v[0] for v in vectors] == [float(i) for i in range(40)]
 
 
@@ -117,7 +119,7 @@ def test_mid_encode_failure_falls_through_to_next_backend(
     assert len(vectors) == 40
     assert [v[0] for v in vectors] == [float(i) for i in range(40)]
     assert [len(c) for c in _RecordingSentenceTransformer.calls] == \
-        [16, 16, 8]
+        [8, 8, 8, 8, 8]
 
 
 def test_mid_encode_failure_with_no_fallback_raises(
@@ -130,10 +132,12 @@ def test_mid_encode_failure_with_no_fallback_raises(
 
 def test_typical_large_document_is_never_one_call(recording_runtimes):
     # ~130 chunks (a long chapter) must not reach the model as a
-    # single ONNX batch; order is preserved across batches.
+    # single ONNX batch; order is preserved across batches. The
+    # local cap is 8: batches of 16 with uncapped threads still
+    # OOM-killed the 512 MB instance (2026-12-29).
     vectors = embeddings.embed_texts(_texts(130))
     sizes = [len(c) for c in _RecordingFastEmbed.calls]
-    assert sizes == [16] * 8 + [2]
+    assert sizes == [8] * 16 + [2]
     assert [v[0] for v in vectors] == [float(i) for i in range(130)]
 
 
@@ -144,6 +148,6 @@ def test_batch_size_env_cannot_disable_the_bound(
     monkeypatch.setenv("EMBED_BATCH_SIZE", "1000")
     vectors = embeddings.embed_texts(_texts(70))
     sizes = [len(c) for c in _RecordingFastEmbed.calls]
-    assert sizes == [32, 32, 6]
+    assert sizes == [8] * 8 + [6]
     assert max(sizes) <= embeddings.MAX_EMBED_BATCH_SIZE
     assert [v[0] for v in vectors] == [float(i) for i in range(70)]

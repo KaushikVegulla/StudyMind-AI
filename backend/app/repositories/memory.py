@@ -1,8 +1,32 @@
 """In-memory repository: zero-setup backend for local runs and tests."""
 from __future__ import annotations
 
+import functools
 import itertools
 import math
+import threading
+from datetime import datetime, timedelta, timezone
+
+# A document still "processing" this long after creation is treated
+# as interrupted (the background ingest job died with a process
+# restart) and marked "failed" when listed. Keep in step with the
+# Postgres repository.
+STALE_PROCESSING_AFTER = timedelta(minutes=20)
+STALE_PROCESSING_ERROR = (
+    "Processing was interrupted before this document finished "
+    "indexing. Please delete it and upload it again.")
+
+
+def _locked(fn):
+    """Serialise repository calls: request threads and the
+    background ingest thread share these dicts, and a status flip
+    or chunk insert must never interleave with a read halfway
+    through. RLock because some methods call sibling methods."""
+    @functools.wraps(fn)
+    def wrapper(self, *args, **kwargs):
+        with self._lock:
+            return fn(self, *args, **kwargs)
+    return wrapper
 
 
 def _cosine(a: list[float], b: list[float]) -> float:
@@ -18,6 +42,7 @@ class MemoryRepository:
     name = "memory"
 
     def __init__(self) -> None:
+        self._lock = threading.RLock()
         self._ids = itertools.count(1)
         self.workspaces: dict[str, dict] = {}
         self.documents: dict[str, dict] = {}
@@ -32,14 +57,19 @@ class MemoryRepository:
     # No seeding: subjects are created by signed-in users only.
     # Startup never creates workspaces.
 
+    @_locked
     def counts(self, owner_id: str | None = None) -> dict:
         visible = {ws_id for ws_id, ws in self.workspaces.items()
                    if self._visible_to(ws, owner_id)}
+        # Ready-only: a processing/failed document is not study
+        # material yet (or ever), so it must not inflate totals.
+        ready_docs = {d["id"] for d in self.documents.values()
+                      if d["workspace_id"] in visible
+                      and d.get("status", "ready") == "ready"}
         return {"workspaces": len(visible),
-                "documents": sum(1 for d in self.documents.values()
-                                 if d["workspace_id"] in visible),
+                "documents": len(ready_docs),
                 "chunks": sum(1 for c in self.chunks.values()
-                              if c["workspace_id"] in visible)}
+                              if c["document_id"] in ready_docs)}
 
     # -- workspaces --------------------------------------------------------
     @staticmethod
@@ -57,10 +87,12 @@ class MemoryRepository:
         ws = self.workspaces.get(workspace_id)
         return ws is not None and self._visible_to(ws, owner_id)
 
+    @_locked
     def list_workspaces(self, owner_id: str | None = None) -> list[dict]:
         return [ws for ws in self.workspaces.values()
                 if self._visible_to(ws, owner_id)]
 
+    @_locked
     def create_workspace(self, name: str, description: str,
                          owner_id: str | None = None,
                          exam_date: str | None = None) -> dict:
@@ -70,6 +102,7 @@ class MemoryRepository:
         self.workspaces[wid] = ws
         return ws
 
+    @_locked
     def update_workspace(self, workspace_id: str, fields: dict,
                          owner_id: str | None = None) -> dict | None:
         ws = self.get_workspace(workspace_id, owner_id)
@@ -80,6 +113,7 @@ class MemoryRepository:
                 ws[key] = fields[key]
         return ws
 
+    @_locked
     def get_workspace(self, workspace_id: str,
                       owner_id: str | None = None) -> dict | None:
         ws = self.workspaces.get(workspace_id)
@@ -87,6 +121,7 @@ class MemoryRepository:
             return None
         return ws
 
+    @_locked
     def delete_workspace(self, workspace_id: str,
                          owner_id: str | None = None) -> bool:
         if self.get_workspace(workspace_id, owner_id) is None:
@@ -103,9 +138,13 @@ class MemoryRepository:
         return True
 
     # -- documents and chunks ----------------------------------------------
+    @_locked
     def create_document(self, workspace_id: str, filename: str, pages: int,
                         chunks: list[dict], extractor: str = "pypdf",
-                        pages_needing_ocr: int = 0) -> dict:
+                        pages_needing_ocr: int = 0,
+                        status: str = "ready",
+                        error: str | None = None,
+                        warning: str | None = None) -> dict:
         doc_id = self._next_id("doc")
         # Two passes: parents first so child chunks can be linked to
         # the parent id assigned here (parent-child retrieval).
@@ -129,26 +168,93 @@ class MemoryRepository:
         doc = {"id": doc_id, "workspace_id": workspace_id, "filename": filename,
                "pages": pages, "chunk_count": len(chunks),
                "extractor": extractor,
-               "pages_needing_ocr": pages_needing_ocr}
+               "pages_needing_ocr": pages_needing_ocr,
+               "status": status, "error": error, "warning": warning,
+               "created_at": datetime.now(timezone.utc).isoformat()}
         self.documents[doc_id] = doc
-        return doc
+        return dict(doc)
 
+    @_locked
+    def update_document_status(self, document_id: str, status: str,
+                               error: str | None = None,
+                               warning: str | None = None) -> dict | None:
+        doc = self.documents.get(document_id)
+        if doc is None or doc.get("status", "ready") != "processing":
+            return None
+        doc["status"] = status
+        doc["error"] = error
+        doc["warning"] = warning
+        return dict(doc)
+
+    @_locked
+    def get_document_chunks(self, document_id: str) -> list[dict]:
+        # Internal: the background ingest job reads a processing
+        # document's chunks before they become visible to anyone.
+        chunks = [dict(c) for c in self.chunks.values()
+                  if c["document_id"] == document_id]
+        chunks.sort(key=lambda c: (c["page"], c["index"],
+                                   bool(c.get("parent_id"))))
+        return chunks
+
+    @_locked
+    def set_chunk_embeddings(self, pairs: list[tuple]) -> None:
+        for chunk_id, vector in pairs:
+            chunk = self.chunks.get(chunk_id)
+            if chunk is not None:
+                chunk["embedding"] = (list(vector)
+                                      if vector is not None else None)
+
+    @_locked
     def get_chunk(self, chunk_id: str,
                   owner_id: str | None = None) -> dict | None:
         chunk = self.chunks.get(chunk_id)
         if chunk is None or not self._workspace_visible(
                 chunk["workspace_id"], owner_id):
             return None
+        if not self._document_ready(chunk["document_id"]):
+            return None
         return dict(chunk)
 
+    def _document_ready(self, document_id: str) -> bool:
+        doc = self.documents.get(document_id)
+        return doc is not None and doc.get("status", "ready") == "ready"
+
+    def _mark_stale_processing(self, docs: list[dict]) -> None:
+        """Heal documents whose background ingest job never finished
+        (process restarted mid-ingest): still "processing" more than
+        STALE_PROCESSING_AFTER after creation means interrupted."""
+        cutoff = datetime.now(timezone.utc) - STALE_PROCESSING_AFTER
+        for doc in docs:
+            if doc.get("status") != "processing":
+                continue
+            created = doc.get("created_at")
+            if not created:
+                continue
+            try:
+                created_at = datetime.fromisoformat(
+                    str(created).replace("Z", "+00:00"))
+            except ValueError:
+                continue
+            if created_at.tzinfo is None:
+                created_at = created_at.replace(tzinfo=timezone.utc)
+            if created_at < cutoff:
+                doc["status"] = "failed"
+                doc["error"] = STALE_PROCESSING_ERROR
+
+    @_locked
     def list_documents(self, workspace_id: str | None = None,
                        owner_id: str | None = None) -> list[dict]:
+        # Every status is listed (owner-scoped as always) so the
+        # owner sees processing/failed documents; only their chunks
+        # are hidden until ready.
         docs = [d for d in self.documents.values()
                 if self._workspace_visible(d["workspace_id"], owner_id)]
         if workspace_id:
             docs = [d for d in docs if d["workspace_id"] == workspace_id]
-        return docs
+        self._mark_stale_processing(docs)
+        return [dict(d) for d in docs]
 
+    @_locked
     def delete_document(self, document_id: str,
                         owner_id: str | None = None) -> bool:
         doc = self.documents.get(document_id)
@@ -165,15 +271,20 @@ class MemoryRepository:
                           if k[1] != document_id}
         return True
 
+    @_locked
     def list_chunks(self, workspace_id: str | None = None,
                     owner_id: str | None = None) -> list[dict]:
-        chunks = [c for c in self.chunks.values()
-                  if self._workspace_visible(c["workspace_id"], owner_id)]
+        # Ready documents only: processing/failed chunks are
+        # invisible to chat, generation and every other reader.
+        chunks = [dict(c) for c in self.chunks.values()
+                  if self._workspace_visible(c["workspace_id"], owner_id)
+                  and self._document_ready(c["document_id"])]
         if workspace_id:
             chunks = [c for c in chunks if c["workspace_id"] == workspace_id]
         return chunks
 
     # -- vector search -------------------------------------------------------
+    @_locked
     def search_by_embedding(self, embedding: list[float],
                             workspace_id: str | None,
                             top_k: int = 4,
@@ -187,6 +298,7 @@ class MemoryRepository:
         return candidates[:top_k]
 
     # -- keyword search --------------------------------------------------------
+    @_locked
     def search_by_keyword(self, question: str,
                           workspace_id: str | None,
                           top_k: int = 20,
@@ -207,6 +319,7 @@ class MemoryRepository:
         return hits[:top_k]
 
     # -- flashcards ------------------------------------------------------
+    @_locked
     def save_flashcards(self, workspace_id: str,
                         document_id: str | None,
                         cards: list[dict]) -> list[dict]:
@@ -223,6 +336,7 @@ class MemoryRepository:
             saved.append(dict(record))
         return saved
 
+    @_locked
     def list_due_flashcards(self, workspace_id: str | None = None,
                             document_id: str | None = None,
                             now: str | None = None,
@@ -238,6 +352,7 @@ class MemoryRepository:
         due.sort(key=lambda c: c["due_at"])
         return due
 
+    @_locked
     def get_flashcard(self, flashcard_id: str,
                       owner_id: str | None = None) -> dict | None:
         card = self.flashcards.get(flashcard_id)
@@ -246,6 +361,7 @@ class MemoryRepository:
             return None
         return dict(card)
 
+    @_locked
     def delete_flashcard(self, flashcard_id: str,
                          owner_id: str | None = None) -> bool:
         card = self.flashcards.get(flashcard_id)
@@ -256,6 +372,7 @@ class MemoryRepository:
         del self.flashcards[flashcard_id]
         return True
 
+    @_locked
     def list_flashcards(self, workspace_id: str | None = None,
                         owner_id: str | None = None) -> list[dict]:
         cards = [dict(c) for c in self.flashcards.values()
@@ -265,6 +382,7 @@ class MemoryRepository:
         cards.sort(key=lambda c: c["due_at"])
         return cards
 
+    @_locked
     def update_flashcard_review(self, flashcard_id: str,
                                 state: dict,
                                 owner_id: str | None = None) -> dict | None:
@@ -279,6 +397,7 @@ class MemoryRepository:
         return dict(card)
 
     # -- generation cache --------------------------------------------------
+    @_locked
     def get_generated(self, workspace_id: str, document_id: str | None,
                       kind: str, count: int,
                       owner_id: str | None = None) -> dict | None:
@@ -287,6 +406,7 @@ class MemoryRepository:
         payload = self.generated.get((workspace_id, document_id, kind, count))
         return dict(payload) if payload else None
 
+    @_locked
     def save_generated(self, workspace_id: str, document_id: str | None,
                        kind: str, count: int, payload: dict,
                        owner_id: str | None = None) -> None:
@@ -294,6 +414,7 @@ class MemoryRepository:
             return
         self.generated[(workspace_id, document_id, kind, count)] = dict(payload)
 
+    @_locked
     def latest_generated(self, workspace_id: str,
                          kind: str,
                          owner_id: str | None = None) -> dict | None:

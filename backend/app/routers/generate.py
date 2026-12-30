@@ -68,18 +68,42 @@ def _chunks_for(body: GenerateIn, user_id: str | None = None) -> list[dict]:
     repo = get_repository()
     if not repo.get_workspace(body.workspace_id, owner_id=user_id):
         raise HTTPException(404, "Workspace not found")
+    documents = repo.list_documents(body.workspace_id, owner_id=user_id)
+    if body.document_id:
+        document = next((d for d in documents
+                         if d["id"] == body.document_id), None)
+        if document is None:
+            raise HTTPException(404, "Document not found in this workspace")
+        # Pending/failed chunks are invisible, so say why this
+        # document cannot generate yet instead of a generic
+        # "no material" that sends the owner re-uploading blindly.
+        if document.get("status") == "processing":
+            raise HTTPException(
+                400, "This document is still processing — wait for "
+                     "it to finish indexing, then try again.")
+        if document.get("status") == "failed":
+            raise HTTPException(
+                400, "This document failed to process, so it has "
+                     "no material to generate from. Delete it and "
+                     "upload it again.")
     # Parent chunks that have children are represented by their
     # children here too, so generation never sees the same passage
     # twice (parent-child retrieval, services/rag.py).
     chunks = rag.searchable_only(
         repo.list_chunks(body.workspace_id, owner_id=user_id))
     if body.document_id:
-        if not any(d["id"] == body.document_id
-                   for d in repo.list_documents(body.workspace_id,
-                                                owner_id=user_id)):
-            raise HTTPException(404, "Document not found in this workspace")
         chunks = [c for c in chunks if c["document_id"] == body.document_id]
     if not chunks:
+        if any(d.get("status") == "processing" for d in documents):
+            raise HTTPException(
+                400, "Your document is still processing — wait for "
+                     "it to finish indexing, then try again.")
+        if documents and all(d.get("status") == "failed"
+                             for d in documents):
+            raise HTTPException(
+                400, "Your document failed to process, so there is "
+                     "no material to generate from yet. Delete it "
+                     "and upload it again.")
         raise HTTPException(400, "No material uploaded in this workspace yet")
     return sorted(chunks, key=lambda c: (c["page"], c["index"]))
 

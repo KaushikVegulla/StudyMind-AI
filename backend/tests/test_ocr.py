@@ -198,7 +198,7 @@ def test_scanned_pdf_page_filled_by_ocr(fake_ocr):
     assert body["chunk_count"] > 0
     assert body["ocr_pages"] == 1
     assert "ocr_gemini" in body["extractor"]
-    assert "warning" not in body
+    assert body["warning"] is None
     # The embedded image reached OCR as a PNG (pypdf's extraction).
     assert len(fake_ocr) == 1
     assert fake_ocr[0][1] == "image/png"

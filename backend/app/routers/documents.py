@@ -1,6 +1,8 @@
 from __future__ import annotations
 
+import logging
 import os
+from concurrent.futures import ThreadPoolExecutor
 
 from fastapi import APIRouter, Depends, File, HTTPException, UploadFile
 from fastapi.concurrency import run_in_threadpool
@@ -16,6 +18,42 @@ from ..services.pdf_parser import (check_pages_within_caps,
 from ..services.text_caps import ExtractedTextTooLargeError
 
 router = APIRouter(prefix="/documents", tags=["documents"])
+
+logger = logging.getLogger(__name__)
+
+# Async ingestion: embedding a large document inside the upload
+# request is what timed out / OOM-killed the free-tier instance
+# (a 259 KB DOCX is ~184 searchable chunks). Above this many
+# searchable chunks the document is stored as "processing" with its
+# chunks unembedded, the upload returns immediately, and a
+# background job embeds the chunks and flips it to "ready".
+# Small documents keep the synchronous path exactly as before.
+ASYNC_INGEST_SEARCHABLE_THRESHOLD = 24
+# Chunks embedded (and written) per background batch, so progress
+# is persisted incrementally and peak memory stays bounded. The
+# hosted Gemini embedder takes 100 texts per request at no local
+# memory cost, so its batches match that; local runtimes keep the
+# smaller batch (embeddings.py sub-batches further for ONNX).
+INGEST_EMBED_BATCH_SIZE = 16
+INGEST_EMBED_BATCH_SIZE_GEMINI = 100
+
+# One worker: embedding jobs queue instead of competing for the
+# small instance's memory/CPU, and the single shared database
+# connection (repositories lock around it) sees one writer at a
+# time. The job lives in this process — if the process restarts
+# mid-ingest the document stays "processing" until the stale sweep
+# in list_documents marks it "failed" (interrupted) after 20
+# minutes, and the owner re-uploads. There is deliberately no
+# durable queue at this scale.
+_ingest_executor = ThreadPoolExecutor(
+    max_workers=1, thread_name_prefix="studymind-ingest")
+
+
+def _submit_ingest(fn, *args) -> None:
+    """Schedule a background ingest job. Module-level indirection
+    so tests can capture the job instead of running it."""
+    _ingest_executor.submit(fn, *args)
+
 
 PDF_MAGIC = b"%PDF-"
 JPEG_MAGIC = b"\xff\xd8\xff"
@@ -73,14 +111,136 @@ async def _read_upload_limited(file: UploadFile, limit: int) -> bytes:
     return b"".join(chunks)
 
 
+def _embedding_text(workspace_name: str, filename: str,
+                    chunk: dict) -> str:
+    """Rebuild a stored chunk's embedding text: the Subject >
+    Document > Section context path over the original wording,
+    exactly as chunking built it at ingest (the stored chunk keeps
+    only the original text, for exact citations)."""
+    context_path = " > ".join(
+        part for part in [workspace_name.strip(), filename.strip(),
+                          (chunk.get("section") or "").strip()] if part)
+    if not context_path:
+        return chunk["text"]
+    return f"{context_path}\n{chunk['text']}"
+
+
+def _finish_ingest(repo, document_id: str, workspace_name: str,
+                   filename: str, warning: str | None) -> None:
+    """Background half of async ingestion: embed a processing
+    document's searchable chunks in batches, persisting each batch,
+    then mark it ready.
+
+    Failure honesty: an embedding RuntimeError (no runtime could
+    serve) still marks the document ready with a keyword-fallback
+    warning — the same fallback synchronous ingestion has always
+    used — but any batches already persisted are cleared first, so
+    a ready document is never half-embedded (vector search would
+    silently cover only part of it). Any other exception marks it
+    failed with a readable error and no internal detail, and is
+    logged with its traceback. Status transitions are guarded to
+    documents still "processing" in the repository, so a document
+    the stale sweep already marked failed is never resurrected by
+    a late-finishing job. A document deleted while processing
+    simply has nothing left to finish."""
+    embedded_ids: list[str] = []
+    try:
+        chunks = repo.get_document_chunks(document_id)
+        if not chunks:
+            return  # deleted while processing; nothing to finish
+        parents_with_children = {c.get("parent_id") for c in chunks
+                                 if c.get("parent_id")}
+        # Parent chunks that have children are not embedded: their
+        # children represent them in search.
+        searchable = [c for c in chunks
+                      if c.get("parent_id")
+                      or c["id"] not in parents_with_children]
+        batch_size = (INGEST_EMBED_BATCH_SIZE_GEMINI
+                      if embeddings.active_embedder_name() == "gemini"
+                      else INGEST_EMBED_BATCH_SIZE)
+        for start in range(0, len(searchable), batch_size):
+            batch = searchable[start:start + batch_size]
+            try:
+                vectors = embeddings.embed_texts(
+                    [_embedding_text(workspace_name, filename, c)
+                     for c in batch])
+            except RuntimeError:
+                # No embeddings runtime could serve: ready with
+                # keyword fallback, exactly the synchronous path's
+                # behaviour. Clear any batches already persisted
+                # first — half-embedded is worse than none. (Only
+                # the embed call gets this treatment — a database
+                # RuntimeError elsewhere is a real failure, not a
+                # fallback.)
+                if embedded_ids:
+                    repo.set_chunk_embeddings(
+                        [(chunk_id, None)
+                         for chunk_id in embedded_ids])
+                fallback = ("Embeddings could not be created for "
+                            "this document, so search will use "
+                            "keyword fallback instead of vector "
+                            "search.")
+                repo.update_document_status(
+                    document_id, "ready",
+                    warning=(f"{warning} {fallback}"
+                             if warning else fallback))
+                return
+            if len(vectors) != len(batch):
+                raise ValueError(
+                    "embedding count does not match chunk count")
+            repo.set_chunk_embeddings(
+                [(c["id"], vector) for c, vector in zip(batch, vectors)])
+            embedded_ids.extend(c["id"] for c in batch)
+    except Exception:
+        logger.exception(
+            "Background ingest failed for document %s", document_id)
+        try:
+            repo.update_document_status(
+                document_id, "failed",
+                error="This document could not be processed. Please "
+                      "delete it and upload it again.",
+                warning=warning)
+        except Exception:
+            # The status write itself failed (database down?): log
+            # and leave the row "processing" for the stale sweep
+            # rather than dying silently in the executor.
+            logger.exception(
+                "Could not mark document %s failed", document_id)
+    else:
+        try:
+            repo.update_document_status(document_id, "ready",
+                                        warning=warning)
+        except Exception:
+            logger.exception(
+                "Could not mark document %s ready", document_id)
+
+
 def _ingest_pages(repo, workspace: dict, filename: str,
                   pages: list[dict], extractor: str,
-                  pages_needing_ocr: int = 0) -> dict:
+                  pages_needing_ocr: int = 0,
+                  warning: str | None = None) -> dict:
     """Chunk, embed and store one document's pages.
 
-    Shared by the PDF upload and the link-ingestion paths so both
-    produce exactly the same document/chunk shapes — and therefore
-    the same citations — downstream."""
+    Shared by the upload and link-ingestion paths so both produce
+    exactly the same document/chunk shapes — and therefore the
+    same citations — downstream. Extraction and validation have
+    already happened synchronously in the caller, so bad files are
+    refused before any document exists.
+
+    Embed at ingest time when an embeddings runtime is available,
+    so vector search can run at question time. The embedded text
+    carries the Subject > Document > Section context path; the
+    stored chunk text stays the original wording for exact
+    citations. Without a runtime, chunks are stored with no
+    embedding and retrieval falls back to keyword mode (labelled).
+    Parent chunks that have children are not embedded: their
+    children represent them in search.
+
+    A large document (more than ASYNC_INGEST_SEARCHABLE_THRESHOLD
+    searchable chunks, embeddings available) is stored as
+    "processing" with chunks unembedded and returned immediately;
+    _finish_ingest embeds it in the background and flips it to
+    "ready"/"failed". Its chunks stay invisible until ready."""
     parents: list[dict] = []
     for page in pages:
         parents.extend(chunk_page_text(
@@ -92,19 +252,33 @@ def _ingest_pages(repo, workspace: dict, filename: str,
     # the pre-existing behaviour.
     chunks = with_children(parents) if rag.parent_child_enabled() else parents
 
-    # Embed at ingest time when a local embeddings runtime is
-    # available, so vector search can run at question time. The
-    # embedded text carries the Subject > Document > Section context
-    # path; the stored chunk text stays the original wording for exact
-    # citations. Without a runtime, chunks are stored with no
-    # embedding and retrieval falls back to keyword mode (labelled).
-    # Parent chunks that have children are not embedded: their
-    # children represent them in search.
+    parents_with_children = {c.get("parent_ref") for c in chunks
+                             if c.get("parent_ref")}
+    searchable = [c for c in chunks
+                  if c.get("ref") not in parents_with_children]
+
     if chunks and embeddings.embeddings_available():
-        parents_with_children = {c.get("parent_ref") for c in chunks
-                                 if c.get("parent_ref")}
-        searchable = [c for c in chunks
-                      if c.get("ref") not in parents_with_children]
+        if len(searchable) > ASYNC_INGEST_SEARCHABLE_THRESHOLD:
+            document = repo.create_document(
+                workspace["id"], filename, len(pages), chunks,
+                extractor=extractor,
+                pages_needing_ocr=pages_needing_ocr,
+                status="processing", warning=warning)
+            try:
+                _submit_ingest(_finish_ingest, repo, document["id"],
+                               workspace.get("name", ""), filename,
+                               warning)
+            except Exception:
+                # The job could not even be scheduled; fail the
+                # document now instead of leaving it processing
+                # until the stale sweep notices.
+                failed = repo.update_document_status(
+                    document["id"], "failed",
+                    error="This document could not be processed. "
+                          "Please delete it and upload it again.",
+                    warning=warning)
+                return failed or document
+            return document
         try:
             vectors = embeddings.embed_texts(
                 [c.get("embedding_text") or c["text"] for c in searchable])
@@ -115,7 +289,8 @@ def _ingest_pages(repo, workspace: dict, filename: str,
 
     return repo.create_document(
         workspace["id"], filename, len(pages), chunks,
-        extractor=extractor, pages_needing_ocr=pages_needing_ocr)
+        extractor=extractor, pages_needing_ocr=pages_needing_ocr,
+        warning=warning)
 
 
 @router.get("")
@@ -143,24 +318,22 @@ def _upload_photo(repo, workspace: dict, filename: str, data: bytes,
     document is still created with zero chunks and an honest warning
     — exactly the pre-OCR scanned-page behaviour, never fake text."""
     if not ocr.ocr_available():
-        document = _ingest_pages(repo, workspace, filename,
-                                 [{"page": 1, "text": ""}],
-                                 "ocr_unavailable", pages_needing_ocr=1)
-        return {**document, "warning":
-                "This photo could not be read: OCR needs a "
-                "vision-capable AI provider and none is configured "
-                "(a Gemini API key is required). The photo "
-                "contributed nothing to your notes."}
+        return _ingest_pages(
+            repo, workspace, filename, [{"page": 1, "text": ""}],
+            "ocr_unavailable", pages_needing_ocr=1,
+            warning="This photo could not be read: OCR needs a "
+                    "vision-capable AI provider and none is configured "
+                    "(a Gemini API key is required). The photo "
+                    "contributed nothing to your notes.")
     text = ocr.transcribe_image(data, mime_type)
     if not text:
-        document = _ingest_pages(repo, workspace, filename,
-                                 [{"page": 1, "text": ""}],
-                                 ocr.EXTRACTOR_NAME, pages_needing_ocr=1)
-        return {**document, "warning":
-                "OCR was attempted on this photo but could not "
-                "extract readable text from it, so it contributed "
-                "nothing to your notes. A clearer, straighter photo "
-                "with better lighting may work."}
+        return _ingest_pages(
+            repo, workspace, filename, [{"page": 1, "text": ""}],
+            ocr.EXTRACTOR_NAME, pages_needing_ocr=1,
+            warning="OCR was attempted on this photo but could not "
+                    "extract readable text from it, so it contributed "
+                    "nothing to your notes. A clearer, straighter photo "
+                    "with better lighting may work.")
     document = _ingest_pages(repo, workspace, filename,
                              [{"page": 1, "text": text}],
                              ocr.EXTRACTOR_NAME, pages_needing_ocr=0)
@@ -174,20 +347,18 @@ def _upload_extracted(repo, workspace: dict, filename: str,
     creates its document — with zero chunks and an honest warning,
     never invented content — and a document whose text hit the
     extraction cap says so."""
-    document = _ingest_pages(repo, workspace, filename,
-                             extracted["pages"], extracted["extractor"])
     warnings = []
     if extracted.get("truncated"):
         warnings.append(
             "This file's text was longer than the extraction limit, "
             "so only the first part was added to your notes.")
-    if not document["chunk_count"]:
+    if not any(page["text"].strip() for page in extracted["pages"]):
         warnings.append(
             "No readable text was found in this file, so it "
             "contributed nothing to your notes.")
-    if warnings:
-        document = {**document, "warning": " ".join(warnings)}
-    return document
+    return _ingest_pages(repo, workspace, filename,
+                         extracted["pages"], extracted["extractor"],
+                         warning=" ".join(warnings) or None)
 
 
 # -- synchronous processing helpers -----------------------------------------
@@ -245,10 +416,11 @@ def _process_pdf_upload(repo, workspace: dict, filename: str,
         except ExtractedTextTooLargeError as exc:
             raise HTTPException(413, str(exc)) from exc
 
-    document = _ingest_pages(repo, workspace, filename, pages, extractor,
-                             pages_needing_ocr=pages_needing_ocr)
-    if ocr_info and ocr_info["ocr_pages"]:
-        document = {**document, "ocr_pages": ocr_info["ocr_pages"]}
+    # The warning is computed before ingestion and stored on the
+    # document, so it survives async processing and is still there
+    # when the owner lists documents later — not just in this
+    # response.
+    warning = None
     if pages_needing_ocr:
         warning = (f"{pages_needing_ocr} of {len(pages)} page(s) "
                    "appeared to be scanned images with no readable "
@@ -265,7 +437,11 @@ def _process_pdf_upload(repo, workspace: dict, filename: str,
         else:
             warning += ("OCR was attempted on those pages but could "
                         "not extract readable text from them.")
-        document = {**document, "warning": warning}
+    document = _ingest_pages(repo, workspace, filename, pages, extractor,
+                             pages_needing_ocr=pages_needing_ocr,
+                             warning=warning)
+    if ocr_info and ocr_info["ocr_pages"]:
+        document = {**document, "ocr_pages": ocr_info["ocr_pages"]}
     return document
 
 

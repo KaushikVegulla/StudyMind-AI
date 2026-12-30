@@ -139,7 +139,7 @@ def test_txt_upload_becomes_cited_document():
     assert body["extractor"] == "text"
     assert body["pages"] == 1
     assert body["chunk_count"] > 0
-    assert "warning" not in body
+    assert body["warning"] is None
 
     chat = _ask(ws["id"], "What is photosynthesis?")
     citations = chat["citations"]
