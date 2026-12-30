@@ -8,9 +8,15 @@ In-memory and per-process by design — this is a single-instance
 free-tier deployment, and the limiter's job is to stop one client
 from burning the shared LLM quota, not to be a distributed quota
 system. The clock is injectable so tests never wait.
+
+Keys are per identity (signed-in user token hash, else client IP)
+per endpoint group, so uploads cannot starve chat. Buckets are
+bounded: full (idle) buckets are evicted once the table grows
+past MAX_BUCKETS, so rotating keys cannot grow memory forever.
 """
 from __future__ import annotations
 
+import threading
 import time
 
 
@@ -49,28 +55,45 @@ class TokenBucket:
 
 
 class RateLimiter:
-    """A TokenBucket per key (client IP), created on first use."""
+    """A TokenBucket per key, created on first use."""
+
+    MAX_BUCKETS = 10_000
 
     def __init__(self, limit_per_minute: int, now=time.monotonic) -> None:
         self.limit_per_minute = limit_per_minute
         self._now = now
         self._buckets: dict[str, TokenBucket] = {}
+        self._lock = threading.Lock()
 
     def _bucket(self, key: str) -> TokenBucket:
         bucket = self._buckets.get(key)
         if bucket is None:
+            if len(self._buckets) >= self.MAX_BUCKETS:
+                self._evict_idle()
             bucket = TokenBucket(capacity=float(self.limit_per_minute),
                                  refill_per_second=self.limit_per_minute / 60,
                                  now=self._now)
             self._buckets[key] = bucket
         return bucket
 
+    def _evict_idle(self) -> None:
+        """Drop buckets that have refilled to full — they carry no
+        limiting state, so evicting them changes nothing for the
+        client, and the table stays bounded under key rotation."""
+        idle = [key for key, bucket in self._buckets.items()
+                if bucket.retry_after_seconds() == 0.0
+                and bucket.tokens >= bucket.capacity]
+        for key in idle:
+            del self._buckets[key]
+
     def allow(self, key: str) -> bool:
         if self.limit_per_minute <= 0:
             return True
-        return self._bucket(key).allow()
+        with self._lock:
+            return self._bucket(key).allow()
 
     def retry_after_seconds(self, key: str) -> int:
         if self.limit_per_minute <= 0:
             return 0
-        return max(1, round(self._bucket(key).retry_after_seconds()))
+        with self._lock:
+            return max(1, round(self._bucket(key).retry_after_seconds()))

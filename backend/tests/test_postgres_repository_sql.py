@@ -10,7 +10,6 @@ and parent-before-child ordering, with no database.
 import sys, pathlib
 sys.path.insert(0, str(pathlib.Path(__file__).resolve().parents[1]))
 
-import threading
 from contextlib import contextmanager
 from datetime import datetime, timezone
 
@@ -27,6 +26,7 @@ DOCUMENT = "33333333-3333-3333-3333-333333333333"
 class FakeCursor:
     def __init__(self, conn):
         self.conn = conn
+        self.rowcount = getattr(conn, "rowcount", 0)
 
     def __enter__(self):
         return self
@@ -76,10 +76,27 @@ class FakeConnection:
         self.transactions.append(("exit", None))
 
 
+class FakePool:
+    """Stands in for psycopg_pool.ConnectionPool: every checkout
+    yields the same recording fake connection."""
+
+    def __init__(self):
+        self.fake = FakeConnection()
+        self.closed = False
+
+    @contextmanager
+    def connection(self):
+        yield self.fake
+
+    def close(self):
+        self.closed = True
+
+
 def make_repo():
     repo = PostgresRepository.__new__(PostgresRepository)
-    repo._lock = threading.RLock()
-    repo._conn = FakeConnection()
+    repo._pool = FakePool()
+    # Test convenience alias for the recording connection.
+    repo._conn = repo._pool.fake
     return repo
 
 
@@ -101,8 +118,12 @@ def test_create_document_batched_parents_before_children_in_transaction():
 
     conn = repo._conn
     assert conn.transactions == [("enter", None), ("exit", None)]
-    # Document row first, then one batched chunk insert.
-    assert len(conn.executed) == 1
+    # Document row first, then cache invalidation (same
+    # transaction); chunks go in as one batched insert.
+    assert len(conn.executed) == 2
+    assert "delete from generated_items" in conn.executed[1][0]
+    assert "document_id is null" in conn.executed[1][0]
+    assert conn.executed[1][1] == (WORKSPACE,)
     doc_sql, doc_params = conn.executed[0]
     assert "insert into documents" in doc_sql
     assert doc_params[0] == doc["id"]

@@ -37,18 +37,29 @@ papering over it.
   `Referrer-Policy: no-referrer`, and a restrictive
   `Content-Security-Policy: default-src 'none'; frame-ancestors 'none'`
   (the API serves JSON only).
-- **Per-IP rate limiting** on the chat and generate endpoints
-  (in-memory token bucket, `RATE_LIMIT_PER_MINUTE`, default 60),
-  returning `429` with `Retry-After`. This protects the shared
-  free-tier LLM quota from a single noisy client.
+- **Rate limiting** on chat, generate, document upload/link/
+  retry-embeddings and audio export (in-memory token buckets per
+  endpoint group, `RATE_LIMIT_PER_MINUTE`, default 60, with
+  `RATE_LIMIT_UPLOAD_PER_MINUTE` / `RATE_LIMIT_AUDIO_PER_MINUTE`
+  overrides), returning `429` with `Retry-After`. Buckets key on
+  the signed-in user's token hash when present, else client IP.
+  This protects the shared free-tier LLM/embedding/TTS quota from
+  a single noisy client. Client IP is only meaningful behind
+  Render's proxy with uvicorn `--proxy-headers
+  --forwarded-allow-ips='*'` (render.yaml): the trust boundary is
+  that only Render's edge can reach the instance, so
+  `X-Forwarded-For` cannot be spoofed by a client directly. Do
+  not reuse those flags where clients can reach uvicorn directly.
 - **Secrets only from the environment**: `GEMINI_API_KEY`,
   `GROQ_API_KEY` and `DATABASE_URL` are read from env vars, never
   logged, never returned in responses, and never committed (see
   `.env.example` for the full list).
-- **Prepared statements disabled** on the Postgres connection
+- **Prepared statements disabled** on Postgres pool connections
   (`prepare_threshold=None`): Supabase's transaction pooler recycles
   server connections, which otherwise breaks psycopg prepared
-  statements (`DuplicatePreparedStatement`).
+  statements (`DuplicatePreparedStatement`). Connections come from
+  a bounded, health-checked pool (`DB_POOL_*`, clamped), so a
+  dropped connection is replaced instead of bricking the API.
 - **Grounded answers**: chat answers are built only from retrieved
   chunks, citations are assigned by server code (never by the LLM),
   and weak matches are refused instead of answered from unrelated

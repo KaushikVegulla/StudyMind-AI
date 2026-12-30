@@ -41,6 +41,10 @@ from typing import Protocol
 class Repository(Protocol):
     name: str
 
+    # Release backend resources (Postgres connection pool) on
+    # shutdown/reset; the in-memory backend is a no-op.
+    def close(self) -> None: ...
+
     # No seeding method: startup never creates workspaces.
     # Counts are scoped like every other read: owner_id=None
     # counts nothing; a signed-in caller counts only their own.
@@ -122,24 +126,39 @@ class Repository(Protocol):
     # owner_id.
     def delete_document(self, document_id: str,
                         owner_id: str | None = None) -> bool: ...
+    # searchable_only drops parent chunks that have children in
+    # the backend query itself (SQL NOT EXISTS on Postgres), so
+    # callers never load every chunk to filter parents out.
+    # include_embeddings=False avoids transferring vectors to
+    # callers that only read text (generation).
     def list_chunks(self, workspace_id: str | None = None,
-                    owner_id: str | None = None) -> list[dict]: ...
+                    owner_id: str | None = None,
+                    searchable_only: bool = False,
+                    include_embeddings: bool = True,
+                    document_id: str | None = None) -> list[dict]: ...
+    def count_ready_chunks(self, workspace_id: str | None = None,
+                           owner_id: str | None = None) -> int: ...
     def get_chunk(self, chunk_id: str,
                   owner_id: str | None = None) -> dict | None: ...
+    # Batch parent-context fetch: one query, no embeddings.
+    def get_chunks_by_ids(self, chunk_ids: list[str],
+                          owner_id: str | None = None) -> list[dict]: ...
 
     # vector search: returns chunk dicts nearest to the query embedding,
     # each with a "similarity" score
     def search_by_embedding(self, embedding: list[float],
                             workspace_id: str | None,
                             top_k: int = 4,
-                            owner_id: str | None = None) -> list[dict]: ...
+                            owner_id: str | None = None,
+                            searchable_only: bool = False) -> list[dict]: ...
 
     # keyword search: returns chunk dicts ranked by keyword relevance,
     # each with a "keyword_score"
     def search_by_keyword(self, question: str,
                           workspace_id: str | None,
                           top_k: int = 20,
-                          owner_id: str | None = None) -> list[dict]: ...
+                          owner_id: str | None = None,
+                          searchable_only: bool = False) -> list[dict]: ...
 
     # flashcards with scheduling state (services/scheduling.py picks
     # the engine: FSRS by default, SM-2 when SRS_ENGINE=sm2)
@@ -179,3 +198,9 @@ class Repository(Protocol):
     def latest_generated(self, workspace_id: str,
                          kind: str,
                          owner_id: str | None = None) -> dict | None: ...
+    # Drop workspace-scoped cache (+ one document's when given).
+    # Material create/delete/ready-flip invalidate inside the
+    # repository already; this is the explicit entry point.
+    def invalidate_generated(self, workspace_id: str,
+                             document_id: str | None = None,
+                             owner_id: str | None = None) -> int: ...
