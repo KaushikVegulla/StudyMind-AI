@@ -1,16 +1,16 @@
 # 🧠 StudyMind AI
 
-### Your notes. Cited answers. Nothing invented.
+### Your notes. Cited answers. Labelled fallbacks.
 
 ![Python](https://img.shields.io/badge/Python-3.12-3776AB?style=for-the-badge&logo=python&logoColor=white)
 ![FastAPI](https://img.shields.io/badge/FastAPI-Backend-009688?style=for-the-badge&logo=fastapi&logoColor=white)
 ![React](https://img.shields.io/badge/React-Frontend-61DAFB?style=for-the-badge&logo=react&logoColor=black)
 ![Supabase](https://img.shields.io/badge/Supabase-Postgres%20%2B%20pgvector-3FCF8E?style=for-the-badge&logo=supabase&logoColor=white)
-![Tests](https://img.shields.io/badge/Tests-213%20passing-success?style=for-the-badge)
+![Tests](https://img.shields.io/badge/Tests-352%20passing-success?style=for-the-badge)
 ![License](https://img.shields.io/badge/License-MIT-yellow?style=for-the-badge)
 
 A RAG-based study assistant built by **Vegulla Virendra Kaushik** —
-BTech CSE (AI & ML), Semester 3, Centurion University (CUTM), Bhubaneswar.
+BTech CSE (AI & ML), Semester 4, Centurion University (CUTM), Bhubaneswar.
 
 Upload your lecture material into a subject workspace, ask questions, and get
 answers **with citations to the exact document, page and chunk** they came
@@ -34,13 +34,17 @@ backend on Render, data in Supabase Postgres. Subjects belong to
 signed-in users: sign in, create your own subject, and upload your
 material — there are no built-in subjects.
 
-Backend health, checked live:
+Backend health, checked live on 30 December 2026:
 [`/health`](https://studymind-backend-9acr.onrender.com/health) returns
-`persistence: postgres`, `embeddings: fastembed`, `llm_provider: gemini` —
-the endpoint names the active embedder honestly instead of hiding a fallback.
+`persistence: postgres`, `embeddings: gemini`, `llm_provider: gemini`, and
+caller-scoped counts (0/0/0 for a signed-out visitor) — the endpoint names
+the active embedder honestly instead of hiding a fallback. Anonymous
+`GET /api/workspaces` returns `[]`: signed-out visitors see no subject data.
 
 *(Free-tier hosting: the first request after idle can take ~50 seconds while
-the backend wakes up.)*
+the backend wakes up, and Gemini/Groq free-tier quotas can still be reached.
+The UI surfaces cold-start, retry and quota states, and any fallback answer
+is labelled with its mode instead of failing silently.)*
 
 StudyMind is a **website**, not a native app — a live link is what reviewers,
 panels and judges can actually open. The same codebase is also an installable
@@ -121,8 +125,8 @@ Progress is computed only from stored flashcard state (each card's
 9 chunks, 0 flashcards** for this workspace — the real numbers, including
 when they are zero. The panel says plainly underneath that individual review
 events are not logged, so the weekly chart is a lower bound, and that quiz
-attempts are never recorded, so **no quiz scores are shown** rather than
-invented ones.
+attempts are never recorded, so **no stored quiz scores are shown** here
+(the quiz view's score is session-only).
 
 Set an exam date per subject and a countdown appears here. No date
 set, no countdown. Nothing is inferred.
@@ -133,7 +137,7 @@ set, no countdown. Nothing is inferred.
 
 **Getting material in**
 
-- Subject workspaces you create yourself, to organise your material
+- Subject workspaces you create yourself (rename/delete included), to organise your material — a first-run tutorial walks a signed-in user with no subjects through creating one and adding real material; there are no built-in or sample subjects
 - PDF upload with per-page parsing, validated by size cap and magic bytes; scanned-image pages are detected and reported instead of silently producing nothing
 - Handwritten-note photos (JPG/PNG) and scanned PDF pages read with Gemini-vision OCR (capped at 10 pages per document; pages it cannot read stay reported — OCR text is never invented)
 - DOCX / PPTX / TXT / MD uploads through the same chunk-and-cite pipeline, parsed with the standard library only; a PPTX slide becomes one page so citations name the slide
@@ -148,7 +152,7 @@ set, no countdown. Nothing is inferred.
 
 **Generating & reviewing**
 
-- Summaries, flashcards and quizzes generated only from the uploaded material — quizzes are validated (4 distinct options, exactly one correct, keyword-grounded; one retry, then an honestly labelled extractive scaffold)
+- Summaries, flashcards and quizzes generated only from the uploaded material and shown in real reading/flip/quiz views (never raw JSON) — quizzes are validated (4 distinct options, exactly one correct, keyword-grounded; one retry, then an honestly labelled extractive scaffold), answers stay hidden until attempted, and the score is session-only because attempts are not saved
 - Mind maps as a validated JSON tree (max 3 levels, 6 children per node), rendered as a collapsible list
 - Audio overview: a speech-sanitised narration script, read aloud in the browser or synthesised on demand with Gemini TTS into a downloadable WAV (the audio itself is never stored; a TTS failure returns an honest 503)
 - Flashcards with spaced repetition — FSRS scheduling by default (SM-2 via `SRS_ENGINE=sm2`) — plus a due-cards review queue
@@ -158,16 +162,21 @@ set, no countdown. Nothing is inferred.
 
 - Progress analytics and a light exam planner, computed only from stored data (see Screenshots)
 - LLM quota armour: retry with exponential backoff, per-provider cooldown, Gemini → Groq → labelled extractive fallback
-- Security headers and per-IP rate limiting on chat/generate (see `docs/SECURITY.md`, including what is *not* in place)
+- Security headers and rate limiting keyed on the verified signed-in user (anonymous IP bucket as a weaker brake) on chat/generate/upload/audio (see `docs/SECURITY.md`, including what is *not* in place)
+- Privacy, plainly: retrieved chunk text is sent to the configured LLM provider (Gemini and/or Groq), embeddings and OCR/TTS use Gemini when configured, and data is stored in Supabase Postgres — notes are processed by third-party APIs, not kept on college infrastructure
 - Installable PWA: the app shell is cached for instant/offline opens; `/api/*` responses are never cached, so study data is never served stale
-- Optional accounts (Supabase Auth, off by default): sign up/in, workspaces stamped with their owner's id and private to them, subjects syncing across devices — see [Accounts & sync](#-accounts--sync-optional)
+- Accounts (Supabase Auth): sign up/in, workspaces stamped with their owner's id and private to them, subjects syncing across devices; signed-out visitors get only the sign-in shell — see [Accounts & sync](#-accounts--sync)
 
 ---
 
-## 📊 Evaluation
+## 📊 Evaluation — fixture sanity check only
 
+**Read this first:** the numbers below are a pipeline sanity check, not
+accuracy on real student notes, and they are not a headline result.
 `backend/eval/` runs a 20-question golden set over two sample lecture
-fixtures (Data Structures, Database Systems) through the real pipeline:
+fixtures (Data Structures, Database Systems) through the retrieval
+pipeline, offline, with the hashing fallback embedder and the in-memory
+repository:
 
 | Metric | Result | Note |
 |--------|--------|------|
@@ -176,14 +185,16 @@ fixtures (Data Structures, Database Systems) through the real pipeline:
 | Context precision | 0.68 | Offline proxy (document-identity check) — explicitly **not** a RAGAS score |
 | Citation coverage | 0.90 | Offline proxy — explicitly **not** a RAGAS score |
 
-These are **fixture numbers**: pipeline sanity checks on sample texts, not
-accuracy on real student notes, and the README does not present them as
-anything else. The harness runs in CI in offline mode (hashing fallback
-embedder, no model download, no API keys).
+These are **fixture numbers** on sample texts: no real handwritten notes,
+no hosted embedder, no Postgres, and no LLM faithfulness check. Accuracy
+on a student's own notes is not measured by this harness. The harness runs
+in CI in offline mode (hashing fallback embedder, no model download, no
+API keys) so a retrieval regression fails the build.
 
 One retrieval check was verified directly on Supabase Postgres 17: a
 near-match chunk scores **0.994** cosine similarity against its own text vs
-**0.110** for an unrelated chunk, with 384-dim bge-small vectors.
+**0.110** for an unrelated chunk, with 384-dim bge-small vectors. That is a
+vector-search sanity check, not an accuracy claim either.
 
 ---
 
@@ -218,7 +229,7 @@ Three design decisions worth knowing:
 
 - **Citations are assigned by code, never by the model.** The server labels
   the retrieved chunks `[S1]`, `[S2]`, … and the prompt may only cite those
-  labels — the LLM cannot invent a source.
+  labels — the model is never the source of a citation label, document name or page number.
 - **Refusal beats guessing.** Below the similarity threshold the request is
   refused with no LLM call at all, instead of answering from unrelated notes.
 - **Fallbacks are labelled, not hidden.** Every answer and generated item
@@ -240,7 +251,7 @@ Three design decisions worth knowing:
 │   │   │                        link_ingest, fsrs/srs scheduling, quiz_validation, auth
 │   │   └── repositories/      — Postgres (pgvector) + in-memory, one interface
 │   ├── eval/                  — golden-set harness, fixtures, results.json
-│   ├── tests/                 — 236 tests (see Tests)
+│   ├── tests/                 — backend tests (see Tests)
 │   └── requirements.txt
 ├── frontend/                  — React + Vite app (Ask / Material / Progress tabs, PWA)
 │   ├── public/                — manifest, service worker, icons
@@ -290,21 +301,27 @@ and search — no code change.
 
 ```bash
 pip install -r backend/requirements.txt pytest
-python -m pytest backend/tests -q   # 237 passed, 2 skipped
+python -m pytest backend/tests -q   # 316 passed, 2 skipped (30 Dec 2026)
+cd frontend && npm test             # 36 passed
+npm run build                       # production build
 ```
 
 CI (`.github/workflows/ci.yml`) runs the backend suite, the eval harness in
-offline mode, and the frontend build on every push and pull request — green
-on `main`. One Postgres round-trip test runs only when `TEST_DATABASE_URL`
-is set and is skipped without it. LLM tests use mock transports with
-injected clocks, so the suite never actually sleeps or spends quota.
+offline mode, the frontend tests and the frontend build on every push and
+pull request. One Postgres round-trip test runs only when
+`TEST_DATABASE_URL` is set and is skipped without it, so live-Postgres
+execution is not covered by the default run. LLM tests use mock transports
+with injected clocks, so the suite never actually sleeps or spends quota.
 
 ---
 
 ## 👤 Accounts & Sync
 
-Accounts are **off by default** and switch on by configuration alone — the
-anonymous app is unchanged when they are off.
+Subjects belong to signed-in users. There is no anonymous or shared
+subject content: with accounts unconfigured, or with no/invalid token, the
+app shows only the sign-in shell, workspace lists are empty, and subject
+creation is refused (401). Unowned rows from before accounts are visible
+to nobody.
 
 - **Backend:** set `SUPABASE_URL`. Any `Authorization: Bearer <token>` is
   verified against the project's public JWKS with PyJWT; a verified token
@@ -314,7 +331,8 @@ anonymous app is unchanged when they are off.
   workspace data is visible and subject creation is refused (401).
 - **Frontend:** build with `VITE_SUPABASE_URL` and `VITE_SUPABASE_ANON_KEY`
   (the project's *publishable* key — the secret key must never be used
-  client-side) and a sign-in control appears. Sessions live in
+  client-side) and the sign-in shell appears instantly for signed-out
+  visitors, with no workspace fetch and no loading state. Sessions live in
   `localStorage` and refresh from the refresh token; the backend verifies
   the JWT itself, so the frontend is never trusted on its own.
 - **Sync:** there is deliberately no sync engine. All study data already
@@ -332,7 +350,8 @@ anonymous app is unchanged when they are off.
   active embedder; OCR and link-ingestion failures surface as honest
   warnings or errors, never fabricated content.
 - **No fake tracking.** Progress shows only what is stored — quiz attempts
-  are not recorded, so no quiz scores are shown.
+  are not recorded, so no stored quiz scores are shown; the quiz view's
+  score is labelled session-only.
 
 ---
 
@@ -342,15 +361,15 @@ anonymous app is unchanged when they are off.
   and test-proven, but YouTube refuses transcript fetches from the hosted
   backend's IP range, so a YouTube link returns a clean, honest error on
   the live deployment. Web-page links work live.
-- **Accounts activation:** the full loop (email confirmation → sign-in →
-  owner-stamped workspace) still needs a sign-up with a real, reachable
-  email — the one test account created during development can never
-  confirm, so it can never sign in.
+- **Email confirmation** depends on the Supabase project's Auth settings;
+  a deployment should verify sign-up → confirm (if enabled) → sign-in →
+  create subject on the live site before relying on it.
 - **OCR quality** varies with photo quality, and Gemini's free-tier vision
   quota is shared with chat.
 - **Roadmap:** workspace sharing/invitations (accounts and per-owner
-  workspaces exist; invitations do not yet), and a usability pass with
-  5–8 students from the redesign study.
+  workspaces exist; invitations do not yet), a real-notes evaluation set,
+  refreshed screenshots from a current owned subject, and a usability pass
+  with 5–8 students from the redesign study.
 
 ---
 

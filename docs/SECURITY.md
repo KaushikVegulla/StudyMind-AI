@@ -1,11 +1,12 @@
 # StudyMind AI — security notes
 
 An honest checklist of what this deployment does and does not do.
-Accounts (Supabase Auth) exist but are **opt-in per deployment**
-and off by default: a deployment that does not set `SUPABASE_URL`
-is a single-user demo with no authentication, and this document
-says plainly where that leaves the security posture instead of
-papering over it.
+Subjects belong to signed-in users (Supabase Auth). There is no
+anonymous or shared subject content: a deployment that does not set
+`SUPABASE_URL`, and any request without a verifiable token, sees no
+workspace data at all and cannot create subjects. This document says
+plainly where the remaining limits leave the security posture instead
+of papering over them.
 
 ## In place
 
@@ -14,24 +15,29 @@ papering over it.
   generated_items, flashcards). No permissive policies are shipped;
   workspace ownership is enforced in the API layer (below), not by
   RLS policies.
-- **Optional Supabase Auth, verified in the API**: when
-  `SUPABASE_URL` is set, the backend verifies `Authorization:
-  Bearer` access tokens against the project's public JWKS
-  (signature, expiry, issuer, `authenticated` audience) and scopes
-  workspaces by the verified user id — workspaces a user creates
-  are stamped `owner_id`, and another user's workspace answers
-  `404` to them on every route. Invalid or expired tokens are
-  treated as anonymous, never as errors.
+- **Supabase Auth, verified in the API**: when `SUPABASE_URL` is
+  set, the backend verifies `Authorization: Bearer` access tokens
+  against the project's public JWKS (signature, expiry, issuer,
+  `authenticated` audience) and scopes workspaces by the verified
+  user id — workspaces a user creates are stamped `owner_id`, lists
+  show only their own, and another user's workspace answers `404`
+  on every route. No token, an invalid/expired token, or no
+  `SUPABASE_URL` at all means anonymous: no workspace data is
+  visible, subject creation is refused (`401`), and unowned rows
+  from before accounts are visible to nobody. Omitting or
+  invalidating a token never widens access.
 - **CORS allowlist from the environment** (`CORS_ORIGINS`), not a
   wildcard: only the origins named there can call the API from a
   browser.
-- **Upload validation** on `POST /api/documents/upload`:
-  - `.pdf` extension required,
-  - PDF magic bytes (`%PDF-`) verified — the extension alone is
-    never trusted,
-  - size capped by `MAX_UPLOAD_MB` (default 25 MB) with a clean
-    `413` response,
-  - unparseable files rejected with a clean `400`.
+- **Upload validation** on `POST /api/documents/upload` (PDF,
+  DOCX, PPTX, TXT, MD, JPG/PNG photos):
+  - extension allowlist, with magic bytes / ZIP structure verified
+    per kind — the extension alone is never trusted,
+  - size capped by `MAX_UPLOAD_MB` (default 25 MB), enforced while
+    streaming so an oversized body is refused with a clean `413`
+    without buffering it whole,
+  - Office ZIP parts size-checked before reading, extracted text
+    capped, unparseable files rejected with a clean `400`.
 - **Security headers** on every API response:
   `X-Content-Type-Options: nosniff`, `X-Frame-Options: DENY`,
   `Referrer-Policy: no-referrer`, and a restrictive
@@ -78,14 +84,12 @@ papering over it.
 
 ## Not in place yet — read before sharing a deployment
 
-- **Authentication is opt-in, and anonymous access stays open.**
-  With `SUPABASE_URL` unset, anyone who can reach the API can
-  create workspaces, upload PDFs and read generated content. Even
-  with it set, requests *without* a token keep the anonymous
-  behaviour by design (legacy unowned workspaces stay shared), so
-  turning accounts on does not retroactively lock down a public
-  deployment — it gives signed-in users private workspaces of
-  their own.
+- **Accounts must be configured for the app to be usable.** With
+  `SUPABASE_URL` (backend) or the `VITE_SUPABASE_*` pair (frontend)
+  unset, nobody can sign in, so the deployment is a sign-in shell
+  with no subject data — safe, but not a working product. Verify
+  sign-up/sign-in/create-subject on the live deployment after
+  configuring it.
 - **The backend's Postgres connection bypasses RLS by design.** The
   API connects with the database connection string (owner-level), so
   RLS policies do not constrain the backend itself; RLS currently
@@ -95,10 +99,14 @@ papering over it.
 - **Rate limiting is per-process, in-memory.** It resets on restart
   and does not coordinate across instances; the free tier runs one
   instance, which is the only topology it claims to cover.
-- **No OCR and no malware scanning of uploads.** Uploaded PDFs are
-  parsed for text (pypdf, or docling when installed) but not scanned;
-  scanned-image pages are detected and reported
-  (`pages_needing_ocr`), not processed.
-- **LLM providers see the prompts.** Chat and generation send the
-  retrieved chunk text to Gemini/Groq over HTTPS. Uploaded material
-  should be treated as visible to those providers.
+- **No malware scanning of uploads.** Files are parsed (pypdf, or
+  docling when installed; stdlib Office parsing; Gemini-vision OCR
+  for photos and scanned pages, capped per document) but not
+  antivirus-scanned. Treat uploads as untrusted input that is
+  parsed, never executed.
+- **Third-party providers see the material.** Chat and generation
+  send retrieved chunk text to Gemini and/or Groq over HTTPS;
+  embeddings, OCR and text-to-speech use Gemini when configured;
+  accounts and data live in Supabase. Uploaded notes should be
+  treated as visible to those providers — do not put sensitive
+  personal data in a workspace you would not send to them.
