@@ -545,3 +545,38 @@ input::placeholder { color: var(--muted); opacity: 1; }
   display: flex; align-items: center; gap: 10px; margin: 0 0 12px;
   font: 600 13.5px "Manrope", system-ui, sans-serif;
 }
+
+/* ---------- Wave 2: thread + generation views ---------- */
+.thread-item { margin-bottom: 16px; }
+.thread-q {
+  margin: 0 0 8px; font-weight: 700; font-size: 14.5px;
+  background: var(--surface2); border-radius: 12px; padding: 10px 12px;
+}
+.gen-view {
+  margin-top: 14px; background: var(--surface);
+  border: 1px solid var(--line); border-radius: 14px; padding: 14px;
+}
+.gen-title { margin: 0 0 10px; font-size: 16px; }
+.gen-text { white-space: pre-wrap; line-height: 1.6; font-size: 14.5px; }
+.gen-card { width: 100%; font: inherit; color: inherit; min-height: 120px; }
+.gen-nav { display: flex; gap: 8px; margin-top: 10px; flex-wrap: wrap; }
+.gen-nav button { min-height: 44px; padding: 8px 14px; border-radius: 999px; }
+.quiz-q { border: 1px solid var(--line); border-radius: 12px; margin: 0 0 12px; padding: 12px; }
+.quiz-q legend { font-weight: 700; font-size: 14.5px; padding: 0 4px; }
+.quiz-opt {
+  display: block; width: 100%; text-align: left; margin-top: 8px;
+  min-height: 48px; padding: 10px 12px; border-radius: 10px;
+  background: var(--surface2); border: 1px solid var(--line);
+  color: var(--ink); font: 600 13.5px "Manrope", system-ui, sans-serif;
+  cursor: pointer;
+}
+.quiz-opt.is-correct { border-color: var(--accent); background: var(--surface); }
+.quiz-opt.is-wrong { opacity: 0.65; text-decoration: line-through; }
+.quiz-score { font-weight: 800; font-size: 15px; }
+.manage-subject { margin-top: 10px; display: flex; flex-direction: column; gap: 10px; }
+.manage-subject label { display: flex; flex-direction: column; gap: 6px; font: 600 13.5px "Manrope", system-ui, sans-serif; }
+.danger-link {
+  align-self: flex-start; background: none; border: none; padding: 8px 0;
+  color: #c0392b; font: 700 13.5px "Manrope", system-ui, sans-serif;
+  cursor: pointer; text-decoration: underline; min-height: 44px;
+}

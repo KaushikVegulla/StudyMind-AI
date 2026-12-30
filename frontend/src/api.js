@@ -117,6 +117,14 @@ export function updateWorkspace(workspaceId, patch) {
   });
 }
 
+// Delete a subject and everything in it (owner-scoped server-side).
+export function deleteWorkspace(workspaceId) {
+  return apiFetch(`/api/workspaces/${encodeURIComponent(workspaceId)}`, {
+    method: "DELETE",
+    fallback: "Could not delete the subject",
+  });
+}
+
 export function askQuestion(question, workspaceId, style = "standard", hyde = false) {
   return apiFetch("/api/chat/ask", {
     method: "POST",

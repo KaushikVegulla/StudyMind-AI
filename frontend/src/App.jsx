@@ -4,7 +4,7 @@ import GeneratePanel from "./components/GeneratePanel";
 import ProgressPanel from "./components/ProgressPanel";
 import AccountControl from "./components/AccountControl";
 import TutorialProvider, { TutorialReplayButton } from "./tutorial/TutorialProvider";
-import { createWorkspace, getAnalytics, getWorkspaces, readableErrorMessage } from "./api";
+import { createWorkspace, deleteWorkspace, getAnalytics, getWorkspaces, readableErrorMessage, updateWorkspace } from "./api";
 import { AUTH_CONFIGURED, getSession, onSessionChange } from "./auth";
 
 // Subjects come only from the API, scoped to the signed-in user.
@@ -100,6 +100,70 @@ function CreateSubjectForm({ onCreated }) {
   );
 }
 
+// Rename / delete the active subject. Delete is destructive
+// (material, cards and generated items go with it), so it needs
+// an explicit confirm naming the subject.
+function ManageSubjectForm({ workspace, onRenamed, onDeleted }) {
+  const [name, setName] = useState(workspace.name);
+  const [busy, setBusy] = useState("");
+  const [error, setError] = useState("");
+  const [saved, setSaved] = useState(false);
+
+  async function rename(e) {
+    e.preventDefault();
+    const trimmed = name.trim();
+    if (!trimmed || trimmed === workspace.name || busy) return;
+    setBusy("rename"); setError(""); setSaved(false);
+    try {
+      const ws = await updateWorkspace(workspace.id, { name: trimmed });
+      setSaved(true);
+      onRenamed(ws);
+    } catch (err) {
+      setError(readableErrorMessage(err, "Could not rename the subject"));
+    } finally { setBusy(""); }
+  }
+
+  async function remove() {
+    if (busy) return;
+    if (!window.confirm(
+      `Delete "${workspace.name}" and all its material, flashcards and generated items? This cannot be undone.`)) {
+      return;
+    }
+    setBusy("delete"); setError("");
+    try {
+      await deleteWorkspace(workspace.id);
+      onDeleted(workspace.id);
+    } catch (err) {
+      setError(readableErrorMessage(err, "Could not delete the subject"));
+      setBusy("");
+    }
+  }
+
+  return (
+    <div className="manage-subject">
+      <form onSubmit={rename} className="row">
+        <label>
+          Subject name
+          <input
+            value={name}
+            maxLength={80}
+            onChange={(e) => { setName(e.target.value); setSaved(false); }}
+            aria-label={`Rename ${workspace.name}`}
+          />
+        </label>
+        <button type="submit" disabled={busy || !name.trim() || name.trim() === workspace.name}>
+          {busy === "rename" ? "Saving…" : "Rename"}
+        </button>
+      </form>
+      {saved && <p className="mode" role="status">Saved.</p>}
+      {error && <p className="account-error" role="alert">{error}</p>}
+      <button type="button" className="danger-link" disabled={Boolean(busy)} onClick={remove}>
+        {busy === "delete" ? "Deleting…" : `Delete ${workspace.name}`}
+      </button>
+    </div>
+  );
+}
+
 // Last line of defence: a render error anywhere below shows a
 // readable fallback with a way out, never a white screen.
 class ErrorBoundary extends Component {
@@ -175,6 +239,7 @@ function AppContent() {
   const [wsLoaded, setWsLoaded] = useState(false);
   const [wsError, setWsError] = useState("");
   const [addOpen, setAddOpen] = useState(false);
+  const [manageOpen, setManageOpen] = useState(false);
 
   // The user id the current UI state belongs to. Session events
   // for the same user (a token refresh) must not wipe the screen;
@@ -264,6 +329,16 @@ function AppContent() {
     setWsLoaded(true);
     setWsError("");
     setAddOpen(false);
+  };
+
+  const handleWorkspaceDeleted = (deletedId) => {
+    setManageOpen(false);
+    setWorkspaces((list) => {
+      const next = list.filter((w) => w.id !== deletedId);
+      setActive(next.length ? next[0].id : null);
+      return next;
+    });
+    setDataTick((t) => t + 1);
   };
 
   const bumpData = () => setDataTick((t) => t + 1);
@@ -389,7 +464,7 @@ function AppContent() {
                 <div className="account-popover" role="dialog" aria-label="Account">
                   <AccountControl />
                   {session && (
-                    <TutorialReplayButton onStart={() => setAccountOpen(false)} />
+                    <TutorialReplayButton disabled={Boolean(wsError) || !wsLoaded} onStart={() => setAccountOpen(false)} />
                   )}
                   {!AUTH_CONFIGURED && (
                     <p className="hint">
@@ -475,19 +550,37 @@ function AppContent() {
             >
               {addOpen ? "Cancel" : "+ Add subject"}
             </button>
+            {" · "}
+            <button
+              type="button"
+              className="text-link"
+              aria-expanded={manageOpen}
+              onClick={() => setManageOpen((o) => !o)}
+            >
+              {manageOpen ? "Close" : "Manage subject"}
+            </button>
             {addOpen && (
               <CreateSubjectForm onCreated={handleWorkspaceCreated} />
+            )}
+            {manageOpen && activeWorkspace && (
+              <ManageSubjectForm
+                key={activeWorkspace.id}
+                workspace={activeWorkspace}
+                onRenamed={handleWorkspaceUpdated}
+                onDeleted={handleWorkspaceDeleted}
+              />
             )}
           </div>
         )}
         <div className="panes">
           <section className="pane pane-ask" hidden={tab !== "ask"} aria-label="Ask">
             <ChatPanel
+              key={active}
               workspaceId={active}
               workspaceName={activeWorkspace?.name || "this subject"}
               workspaces={workspaces}
               active={active}
-              onSelect={setActive}
+              onSelect={(id) => { setActive(id); setManageOpen(false); }}
               onDataChanged={bumpData}
               scrollRef={askScrollRef}
               subjectsLoading={!wsLoaded}
@@ -501,10 +594,11 @@ function AppContent() {
           >
             <div className="pane-inner">
               <GeneratePanel
+                key={active}
                 workspaceId={active}
                 workspaces={workspaces}
                 active={active}
-                onSelect={setActive}
+                onSelect={(id) => { setActive(id); setManageOpen(false); }}
                 onDataChanged={bumpData}
                 subjectsLoading={!wsLoaded}
               />
@@ -518,6 +612,7 @@ function AppContent() {
           >
             <div className="pane-inner">
               <ProgressPanel
+                key={active}
                 workspaceId={active}
                 workspace={activeWorkspace}
                 onWorkspaceUpdated={handleWorkspaceUpdated}
