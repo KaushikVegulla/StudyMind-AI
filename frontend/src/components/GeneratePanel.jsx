@@ -1,7 +1,8 @@
 import { useCallback, useEffect, useRef, useState } from "react";
-import { addLinkSource, deleteDocument, exportAudioOverview, exportFlashcards, exportStudyPack, generate, getDocuments, getDueFlashcards, readableErrorMessage, reviewFlashcard, uploadPdf } from "../api";
+import { addLinkSource, deleteDocument, exportAudioOverview, exportFlashcards, exportStudyPack, generate, getDocuments, getDueFlashcards, readableErrorMessage, retryDocumentEmbeddings, reviewFlashcard, uploadPdf } from "../api";
 import {
-  POLL_INTERVAL_MS, POLL_MAX_MS, docStatus, docStatusLine, failedMessage,
+  POLL_INTERVAL_MS, POLL_MAX_MS, canRetryEmbeddings, docStatus,
+  docStatusLine, failedMessage,
   findStatusTransitions, hasProcessingDocuments, mergeDocument,
   processingMessage, readyMessage, reconcileDocuments,
 } from "../documents";
@@ -300,6 +301,20 @@ export default function GeneratePanel({
     }
   }
 
+  async function onRetryEmbeddings(doc) {
+    const forWorkspace = workspaceId;
+    try {
+      const r = await retryDocumentEmbeddings(doc.id);
+      if (workspaceRef.current !== forWorkspace) return;
+      handleIngested(forWorkspace, r,
+        `Embeddings ready for ${r.filename}`);
+    } catch (e) {
+      if (workspaceRef.current === forWorkspace) {
+        setMsg(readableErrorMessage(e, "Embedding retry failed"));
+      }
+    }
+  }
+
   async function run(kind) {
     if (busyAction) return;
     setBusyAction(kind);
@@ -525,6 +540,16 @@ export default function GeneratePanel({
               {docStatusLine(doc)}
             </span>
           </div>
+          {canRetryEmbeddings(doc) && (
+            <button
+              type="button"
+              className="doc-retry"
+              aria-label={`Retry embeddings for ${doc.filename}`}
+              onClick={() => onRetryEmbeddings(doc)}
+            >
+              Retry embeddings
+            </button>
+          )}
           <button
             type="button"
             className="doc-delete"

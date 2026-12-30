@@ -419,7 +419,7 @@ input::placeholder { color: var(--muted); opacity: 1; }
 .mat-meta span.doc-status-processing { color: var(--accent); font-weight: 600; }
 .mat-item.is-failed { border-color: var(--danger); }
 .mat-meta span.doc-status-failed { color: var(--danger); }
-.doc-delete {
+.doc-delete, .doc-retry {
   min-height: 48px;
   min-width: 48px;
   background: transparent;
@@ -427,6 +427,7 @@ input::placeholder { color: var(--muted); opacity: 1; }
   color: var(--danger);
   font-size: 13px;
 }
+.doc-retry { color: var(--accent); }
 
 .action-row {
   width: 100%;

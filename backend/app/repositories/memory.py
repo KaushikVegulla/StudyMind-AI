@@ -177,9 +177,11 @@ class MemoryRepository:
     @_locked
     def update_document_status(self, document_id: str, status: str,
                                error: str | None = None,
-                               warning: str | None = None) -> dict | None:
+                               warning: str | None = None,
+                               expected_status: str = "processing"
+                               ) -> dict | None:
         doc = self.documents.get(document_id)
-        if doc is None or doc.get("status", "ready") != "processing":
+        if doc is None or doc.get("status", "ready") != expected_status:
             return None
         doc["status"] = status
         doc["error"] = error
@@ -253,6 +255,16 @@ class MemoryRepository:
             docs = [d for d in docs if d["workspace_id"] == workspace_id]
         self._mark_stale_processing(docs)
         return [dict(d) for d in docs]
+
+    @_locked
+    def get_document(self, document_id: str,
+                     owner_id: str | None = None) -> dict | None:
+        doc = self.documents.get(document_id)
+        if doc is None or not self._workspace_visible(
+                doc["workspace_id"], owner_id):
+            return None
+        self._mark_stale_processing([doc])
+        return dict(doc)
 
     @_locked
     def delete_document(self, document_id: str,

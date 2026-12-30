@@ -259,19 +259,21 @@ class PostgresRepository:
     @_locked
     def update_document_status(self, document_id: str, status: str,
                                error: str | None = None,
-                               warning: str | None = None) -> dict | None:
+                               warning: str | None = None,
+                               expected_status: str = "processing"
+                               ) -> dict | None:
         with self._conn.cursor() as cur:
             cur.execute(
                 "update documents set status = %s, error = %s, "
                 "warning = %s where id = %s "
-                "and status = 'processing' returning id::text, "
+                "and coalesce(status, 'ready') = %s returning id::text, "
                 "workspace_id::text, filename, pages, "
                 "coalesce(extractor, 'pypdf') as extractor, "
                 "coalesce(pages_needing_ocr, 0) as pages_needing_ocr, "
                 "status, error, warning, created_at, "
                 "(select count(*) from chunks c "
                 "where c.document_id = documents.id) as chunk_count",
-                (status, error, warning, document_id),
+                (status, error, warning, document_id, expected_status),
             )
             row = cur.fetchone()
             return self._document_row(row) if row else None
@@ -356,6 +358,17 @@ class PostgresRepository:
             cur.execute(stale_sql, stale_params)
             cur.execute(sql, params)
             return [self._document_row(r) for r in cur.fetchall()]
+
+    @_locked
+    def get_document(self, document_id: str,
+                     owner_id: str | None = None) -> dict | None:
+        # Owner-scoped single-document read (every status), via
+        # the same listing path so the stale-processing sweep and
+        # row shape stay identical.
+        for doc in self.list_documents(owner_id=owner_id):
+            if doc["id"] == document_id:
+                return doc
+        return None
 
     @_locked
     def delete_document(self, document_id: str,

@@ -301,7 +301,7 @@ def test_other_owner_cannot_see_pending_document(async_env):
             lambda: TEST_USER_ID
 
 
-def test_gemini_embedder_uses_hundred_chunk_batches(
+def test_gemini_embedder_uses_quota_safe_batches(
         async_env, monkeypatch):
     captured, embed_calls = async_env
     monkeypatch.setattr(embeddings, "active_embedder_name",
@@ -310,8 +310,9 @@ def test_gemini_embedder_uses_hundred_chunk_batches(
     body = _upload(ws["id"], "large.txt", LARGE_TEXT).json()
     assert body["status"] == "processing"
     _run_captured(captured)
-    # 99 searchable chunks: one hosted batch, not seven local ones.
-    assert [len(call) for call in embed_calls] == [99]
+    # 99 searchable chunks in quota-safe 20-text hosted batches:
+    # Gemini meters per text, so 100-text batches 429 on batch 2.
+    assert [len(call) for call in embed_calls] == [20, 20, 20, 20, 19]
     assert _list_documents(ws["id"])[0]["status"] == "ready"
 
 
@@ -385,3 +386,53 @@ def test_background_failure_is_logged_and_status_write_guarded(
     assert "Background ingest failed" in caplog.text
     assert "Could not mark document" in caplog.text
     assert "secret internal detail" in caplog.text  # log only
+
+
+def test_retry_embeddings_recovers_keyword_fallback_document(
+        async_env, monkeypatch):
+    captured, embed_calls = async_env
+    ws = _workspace("Retry Embeddings")
+    body = _upload(ws["id"], "large.txt", LARGE_TEXT).json()
+
+    def quota(texts):
+        raise embeddings.EmbeddingError("quota", 429)
+
+    monkeypatch.setattr(embeddings, "embed_texts", quota)
+    _run_captured(captured)
+    listed = _list_documents(ws["id"])
+    assert listed[0]["status"] == "ready"
+    assert "rate limit" in listed[0]["warning"]
+    assert "keyword fallback" in listed[0]["warning"]
+
+    # Another owner cannot see or retry it.
+    app.dependency_overrides[current_user_id] = lambda: OTHER_USER_ID
+    try:
+        r = client.post(
+            f"/api/documents/{body['id']}/retry-embeddings")
+        assert r.status_code == 404
+    finally:
+        app.dependency_overrides[current_user_id] = \
+            lambda: TEST_USER_ID
+
+    def fake_embed_texts(texts):
+        embed_calls.append(list(texts))
+        return [[1.0] + [0.0] * 383 for _ in texts]
+
+    monkeypatch.setattr(embeddings, "embed_texts", fake_embed_texts)
+    r = client.post(f"/api/documents/{body['id']}/retry-embeddings")
+    assert r.status_code == 200
+    assert r.json()["status"] == "processing"
+    # Second retry while processing is a clean conflict.
+    r = client.post(f"/api/documents/{body['id']}/retry-embeddings")
+    assert r.status_code == 409
+
+    _run_captured(captured)
+    listed = _list_documents(ws["id"])
+    assert listed[0]["status"] == "ready"
+    assert not listed[0]["warning"]
+    stored = get_repository().get_document_chunks(body["id"])
+    searchable = [c for c in stored if c.get("parent_id")]
+    assert searchable and all(c["embedding"] for c in searchable)
+    # Already embedded: nothing to retry.
+    r = client.post(f"/api/documents/{body['id']}/retry-embeddings")
+    assert r.status_code == 409

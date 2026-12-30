@@ -1,6 +1,7 @@
 import assert from "node:assert/strict";
 import test from "node:test";
 import {
+  canRetryEmbeddings,
   docStatus,
   docStatusLine,
   failedMessage,
@@ -109,4 +110,13 @@ test("docStatusLine renders each status for the material list", () => {
     "1 page · 1 chunk");
   assert.equal(docStatusLine({ ...ready, pages_needing_ocr: 1, warning: "low contrast" }),
     "2 pages · 3 chunks · 1 page awaiting OCR · low contrast");
+});
+
+test("canRetryEmbeddings only for failed or keyword-fallback docs", () => {
+  assert.equal(canRetryEmbeddings(failed), true);
+  assert.equal(canRetryEmbeddings(
+    { ...ready, warning: "search will use keyword fallback" }), true);
+  assert.equal(canRetryEmbeddings(ready), false);
+  assert.equal(canRetryEmbeddings(processing), false);
+  assert.equal(canRetryEmbeddings(null), false);
 });

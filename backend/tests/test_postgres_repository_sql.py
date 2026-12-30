@@ -187,8 +187,8 @@ def test_update_document_status_guarded_to_processing():
     sql, params = repo._conn.executed[0]
     # The guard is what stops a late job resurrecting a document
     # the stale sweep already marked failed.
-    assert "where id = %s and status = 'processing'" in sql
-    assert params == ("ready", None, None, DOCUMENT)
+    assert "where id = %s and coalesce(status, 'ready') = %s" in sql
+    assert params == ("ready", None, None, DOCUMENT, "processing")
     assert doc["status"] == "ready"
     assert doc["chunk_count"] == 7
     assert doc["created_at"] == created.isoformat()

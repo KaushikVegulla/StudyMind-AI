@@ -31,11 +31,10 @@ logger = logging.getLogger(__name__)
 ASYNC_INGEST_SEARCHABLE_THRESHOLD = 24
 # Chunks embedded (and written) per background batch, so progress
 # is persisted incrementally and peak memory stays bounded. The
-# hosted Gemini embedder takes 100 texts per request at no local
-# memory cost, so its batches match that; local runtimes keep the
-# smaller batch (embeddings.py sub-batches further for ONNX).
+# hosted Gemini batches follow embeddings.gemini_batch_size()
+# (default 20 — quota is metered per text, see embeddings.py);
+# local runtimes keep the smaller batch.
 INGEST_EMBED_BATCH_SIZE = 16
-INGEST_EMBED_BATCH_SIZE_GEMINI = 100
 
 # One worker: embedding jobs queue instead of competing for the
 # small instance's memory/CPU, and the single shared database
@@ -155,7 +154,7 @@ def _finish_ingest(repo, document_id: str, workspace_name: str,
         searchable = [c for c in chunks
                       if c.get("parent_id")
                       or c["id"] not in parents_with_children]
-        batch_size = (INGEST_EMBED_BATCH_SIZE_GEMINI
+        batch_size = (embeddings.gemini_batch_size()
                       if embeddings.active_embedder_name() == "gemini"
                       else INGEST_EMBED_BATCH_SIZE)
         for start in range(0, len(searchable), batch_size):
@@ -164,7 +163,7 @@ def _finish_ingest(repo, document_id: str, workspace_name: str,
                 vectors = embeddings.embed_texts(
                     [_embedding_text(workspace_name, filename, c)
                      for c in batch])
-            except RuntimeError:
+            except RuntimeError as exc:
                 # No embeddings runtime could serve: ready with
                 # keyword fallback, exactly the synchronous path's
                 # behaviour. Clear any batches already persisted
@@ -176,10 +175,12 @@ def _finish_ingest(repo, document_id: str, workspace_name: str,
                     repo.set_chunk_embeddings(
                         [(chunk_id, None)
                          for chunk_id in embedded_ids])
-                fallback = ("Embeddings could not be created for "
-                            "this document, so search will use "
-                            "keyword fallback instead of vector "
-                            "search.")
+                fallback = (
+                    "Embeddings could not be created for this "
+                    f"document ({embeddings.failure_label(exc)}), "
+                    "so search will use keyword fallback instead "
+                    "of vector search. Use Retry embeddings to "
+                    "try again.")
                 repo.update_document_status(
                     document_id, "ready",
                     warning=(f"{warning} {fallback}"
@@ -284,8 +285,13 @@ def _ingest_pages(repo, workspace: dict, filename: str,
                 [c.get("embedding_text") or c["text"] for c in searchable])
             for chunk, vector in zip(searchable, vectors):
                 chunk["embedding"] = vector
-        except RuntimeError:
-            pass
+        except RuntimeError as exc:
+            fallback = (
+                "Embeddings could not be created for this document "
+                f"({embeddings.failure_label(exc)}), so search "
+                "will use keyword fallback instead of vector "
+                "search. Use Retry embeddings to try again.")
+            warning = f"{warning} {fallback}" if warning else fallback
 
     return repo.create_document(
         workspace["id"], filename, len(pages), chunks,
@@ -309,6 +315,81 @@ def delete_document(document_id: str,
     if not get_repository().delete_document(document_id,
                                             owner_id=user_id):
         raise HTTPException(404, "Document not found")
+
+_EMBEDDING_WARNING_RE = None
+
+
+def _without_embedding_fallback(warning: str | None) -> str | None:
+    """Drop a previous keyword-fallback sentence from a warning,
+    keeping any other warning (truncation, OCR, ...) intact."""
+    global _EMBEDDING_WARNING_RE
+    if not warning:
+        return None
+    if _EMBEDDING_WARNING_RE is None:
+        import re
+        _EMBEDDING_WARNING_RE = re.compile(
+            r"Embeddings could not be created for this document "
+            r"\([^)]*\), so search will use keyword fallback "
+            r"instead of vector search\."
+            r"(?: Use Retry embeddings to try again\.)?\s*")
+    cleaned = _EMBEDDING_WARNING_RE.sub("", warning).strip()
+    return cleaned or None
+
+
+@router.post("/{document_id}/retry-embeddings")
+async def retry_embeddings(document_id: str,
+                           user_id: str | None = Depends(current_user_id)):
+    """Re-embed a ready/failed document whose embeddings failed,
+    without delete/re-upload. Owner-scoped; the document goes
+    back to "processing" (chunks invisible) until the background
+    job flips it ready, exactly like a large upload."""
+    repo = get_repository()
+    document = await run_in_threadpool(
+        repo.get_document, document_id, owner_id=user_id)
+    if not document:
+        raise HTTPException(404, "Document not found")
+    if document.get("status") == "processing":
+        raise HTTPException(409, "This document is already processing")
+    if not embeddings.embeddings_available():
+        raise HTTPException(
+            409, "No embeddings runtime is configured on this server")
+    chunks = await run_in_threadpool(repo.get_document_chunks, document_id)
+    parents_with_children = {c.get("parent_id") for c in chunks
+                             if c.get("parent_id")}
+    searchable = [c for c in chunks
+                  if c.get("parent_id")
+                  or c["id"] not in parents_with_children]
+    if not searchable:
+        raise HTTPException(
+            409, "This document has no searchable text to embed")
+    if all(c.get("embedding") for c in searchable):
+        raise HTTPException(
+            409, "This document already has embeddings")
+    workspace = await run_in_threadpool(
+        repo.get_workspace, document["workspace_id"], owner_id=user_id)
+    base_warning = _without_embedding_fallback(document.get("warning"))
+    claimed = await run_in_threadpool(
+        repo.update_document_status, document_id, "processing",
+        error=None, warning=base_warning,
+        expected_status=document.get("status") or "ready")
+    if not claimed:
+        raise HTTPException(409, "This document is already processing")
+    try:
+        _submit_ingest(_finish_ingest, repo, document_id,
+                       (workspace or {}).get("name", ""),
+                       document["filename"], base_warning)
+    except Exception:
+        logger.exception(
+            "Could not schedule embedding retry for document %s",
+            document_id)
+        restored = repo.update_document_status(
+            document_id, document.get("status") or "ready",
+            error=document.get("error"),
+            warning=document.get("warning"))
+        raise HTTPException(
+            503, "Embedding retry could not be started; "
+                 "please try again") from None
+    return claimed
 
 
 def _upload_photo(repo, workspace: dict, filename: str, data: bytes,
