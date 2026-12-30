@@ -12,8 +12,11 @@ no local model memory. These tests mock the HTTP POST (the same
 - L2 normalisation of the truncated-dimension vectors;
 - RETRIEVAL_QUERY for questions with no bge prefix, while local
   backends still get the prefix;
-- Gemini failure falls through to fastembed in auto mode, and a
-  forced Gemini backend raises instead of falling through.
+- with a Gemini key configured (auto or forced) a Gemini failure
+  raises RuntimeError and never falls through to a local runtime
+  (mixed vector spaces + the free-tier ONNX OOM);
+- transient Gemini failures (429/5xx/timeout/transport) retry with
+  backoff, non-retryable ones do not.
 """
 import sys, pathlib
 sys.path.insert(0, str(pathlib.Path(__file__).resolve().parents[1]))
@@ -21,6 +24,7 @@ sys.path.insert(0, str(pathlib.Path(__file__).resolve().parents[1]))
 import math
 import types
 
+import httpx
 import pytest
 
 from app.services import embeddings, llm
@@ -74,7 +78,13 @@ def gemini_env(monkeypatch):
             for _ in payload["requests"]]})
 
     monkeypatch.setattr(llm, "_post", fake_post)
+    # Retry backoff must not actually sleep in tests, and provider
+    # failure/cooldown state must not leak between tests.
+    llm._reset_provider_state()
+    monkeypatch.setattr(llm, "_sleep", lambda seconds: None)
+    monkeypatch.setattr(llm, "_jitter", lambda delay: 0.0)
     yield posts
+    llm._reset_provider_state()
     embeddings._models.clear()
     embeddings._load_failed.clear()
 
@@ -146,17 +156,27 @@ def test_no_key_means_local_chain(gemini_env, monkeypatch):
     assert _FakeFastEmbed.init_kwargs[0]["threads"] == 1
 
 
-def test_gemini_failure_falls_through_to_fastembed(
+def _status_error(status):
+    request = httpx.Request("POST", "https://example.invalid")
+    return httpx.HTTPStatusError(
+        f"HTTP {status}",
+        response=httpx.Response(status, request=request),
+        request=request)
+
+
+def test_gemini_failure_never_falls_through_in_auto_mode(
         gemini_env, monkeypatch):
     def failing_post(url, headers, payload, timeout=None):
         raise RuntimeError("hosted embeddings down")
 
     monkeypatch.setattr(llm, "_post", failing_post)
-    vectors = embeddings.embed_texts(["hello notes"])
-    assert vectors[0][0] == 0.1  # served by fastembed
-    assert _FakeFastEmbed.calls
-    # Gemini is not marked permanently failed: it stays primary
-    # for the next call (hosted failures are transient).
+    with pytest.raises(RuntimeError):
+        embeddings.embed_texts(["hello notes"])
+    # No local model was even constructed: no mixed vector space,
+    # no ONNX load on the deployed instance.
+    assert _FakeFastEmbed.calls == []
+    assert _FakeFastEmbed.init_kwargs == []
+    # Gemini stays primary for the next call (transient failure).
     assert embeddings.active_embedder_name() == "gemini"
 
 
@@ -181,11 +201,61 @@ def test_forced_fastembed_skips_gemini(gemini_env, monkeypatch):
     assert _FakeFastEmbed.calls
 
 
-def test_gemini_bad_response_shape_falls_through(
+def test_gemini_bad_response_shape_raises_without_fallthrough(
         gemini_env, monkeypatch):
     monkeypatch.setattr(
         llm, "_post",
         lambda url, headers, payload, timeout=None:
         _FakeResponse({"embeddings": [{"values": [0.1, 0.2]}]}))
+    with pytest.raises(RuntimeError):
+        embeddings.embed_texts(["hello notes"])
+    assert _FakeFastEmbed.calls == []
+
+
+def test_gemini_retries_429_then_succeeds(gemini_env, monkeypatch):
+    calls = {"n": 0}
+    real_post = llm._post
+
+    def flaky_post(url, headers, payload, timeout=None):
+        calls["n"] += 1
+        if calls["n"] < 3:
+            raise _status_error(429)
+        return real_post(url, headers, payload, timeout=timeout)
+
+    monkeypatch.setattr(llm, "_post", flaky_post)
     vectors = embeddings.embed_texts(["hello notes"])
-    assert vectors[0][0] == 0.1  # wrong dimension: fastembed served
+    assert calls["n"] == 3
+    assert len(vectors[0]) == 384
+    assert _FakeFastEmbed.calls == []
+
+
+def test_gemini_retries_timeout_and_5xx_then_raises(
+        gemini_env, monkeypatch):
+    for make_error in (lambda: httpx.ReadTimeout("slow"),
+                       lambda: _status_error(503),
+                       lambda: httpx.ConnectError("no network")):
+        calls = {"n": 0}
+
+        def failing_post(url, headers, payload, timeout=None):
+            calls["n"] += 1
+            raise make_error()
+
+        monkeypatch.setattr(llm, "_post", failing_post)
+        with pytest.raises(RuntimeError):
+            embeddings.embed_texts(["hello notes"])
+        assert calls["n"] == 3  # LLM_MAX_ATTEMPTS default
+        assert _FakeFastEmbed.calls == []
+
+
+def test_gemini_non_retryable_error_is_not_retried(
+        gemini_env, monkeypatch):
+    calls = {"n": 0}
+
+    def bad_request(url, headers, payload, timeout=None):
+        calls["n"] += 1
+        raise _status_error(400)
+
+    monkeypatch.setattr(llm, "_post", bad_request)
+    with pytest.raises(RuntimeError):
+        embeddings.embed_texts(["hello notes"])
+    assert calls["n"] == 1

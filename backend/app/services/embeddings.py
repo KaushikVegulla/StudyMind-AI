@@ -1,7 +1,8 @@
 """Embeddings interface.
 
-Backends, tried in this order when ``EMBEDDINGS_BACKEND`` is unset
-(auto): hosted Gemini, then the local bge-small runtimes.
+Backends when ``EMBEDDINGS_BACKEND`` is unset (auto): hosted
+Gemini when ``GEMINI_API_KEY`` is configured, otherwise the local
+bge-small runtimes.
 
 1. **gemini** — ``gemini-embedding-001`` (env
    ``GEMINI_EMBEDDING_MODEL``) over the same plain-HTTPS path as
@@ -30,9 +31,13 @@ earlier all-MiniLM -> bge change.
 ``EMBEDDINGS_BACKEND`` forces one backend (``gemini`` /
 ``fastembed`` / ``sentence-transformers``) or disables embeddings
 (``none`` — CI uses it so tests never call a hosted API or download
-a model). In auto mode a Gemini failure falls through to the local
-runtimes; a forced backend never falls through. If no backend can
-serve, retrieval falls back to keyword mode; the active embedder
+a model). When a Gemini key is configured (auto or forced), a
+Gemini failure never falls through to a local runtime: that would
+mix vector spaces and, on the deployed free tier, load the ONNX
+model whose memory spike this design exists to avoid. The call
+raises RuntimeError instead and retrieval degrades cleanly to
+keyword mode. Local runtimes are tried in order only when no
+Gemini key is configured (or one is forced). The active embedder
 is always reported honestly (see ``active_embedder_name`` and the
 /health endpoint), never hidden.
 
@@ -45,9 +50,10 @@ Gemini (its task types carry that signal instead). Use
 Local models load lazily on first use, so the API runs fine before
 the optional dependency is installed; a local backend whose model
 fails to load is marked failed for the rest of the process and the
-next backend in the chain is tried instead. Gemini failures are
-not marked permanent — a hosted 429/503 is transient, and the next
-call retries Gemini before falling back again.
+next local backend is tried instead. Gemini calls retry transient
+failures (429/5xx/timeout/transport) with the same backoff helper
+as LLM calls, and a Gemini failure is not marked permanent — the
+next call tries Gemini again.
 
 Local encoding is memory-bounded: texts are passed to the model in
 batches of ``EMBED_BATCH_SIZE`` (default 8, env-tunable, clamped
@@ -126,9 +132,10 @@ def active_embedder_name() -> str | None:
 
     One of ``"gemini"``, ``"fastembed"``,
     ``"sentence-transformers"`` or None when nothing can serve
-    (keyword-only retrieval). In auto mode this is the head of the
-    chain: a transient Gemini failure falls back per call without
-    renaming the configured primary."""
+    (keyword-only retrieval). When a Gemini key is configured this
+    is ``"gemini"`` even while Gemini is failing: the failure
+    degrades that call to keyword retrieval, it does not silently
+    switch vector spaces."""
     for name in _BACKENDS:
         if _backend_available(name):
             return name
@@ -209,18 +216,27 @@ def _encode_gemini(texts: list[str], task_type: str) -> list[list[float]]:
     vectors: list[list[float]] = []
     for start in range(0, len(texts), GEMINI_EMBED_BATCH_SIZE):
         batch = texts[start:start + GEMINI_EMBED_BATCH_SIZE]
-        resp = llm._post(
-            url,
-            headers={"x-goog-api-key": os.environ["GEMINI_API_KEY"]},
-            payload={"requests": [
-                {"model": f"models/{model}",
-                 "content": {"parts": [{"text": text}]},
-                 "taskType": task_type,
-                 "outputDimensionality": EMBEDDING_DIM}
-                for text in batch]},
-            timeout=GEMINI_TIMEOUT_SECONDS,
-        )
-        resp.raise_for_status()
+
+        def _request_batch(batch=batch):
+            resp = llm._post(
+                url,
+                headers={"x-goog-api-key": os.environ["GEMINI_API_KEY"]},
+                payload={"requests": [
+                    {"model": f"models/{model}",
+                     "content": {"parts": [{"text": text}]},
+                     "taskType": task_type,
+                     "outputDimensionality": EMBEDDING_DIM}
+                    for text in batch]},
+                timeout=GEMINI_TIMEOUT_SECONDS,
+            )
+            resp.raise_for_status()
+            return resp
+
+        # Same retry/backoff discipline as LLM calls: 429/5xx,
+        # timeouts and transport errors get up to LLM_MAX_ATTEMPTS
+        # attempts (default 3); a malformed 200 body is not
+        # retryable and raises below.
+        resp = llm._call_with_retry("gemini", _request_batch)
         embeddings = resp.json().get("embeddings") or []
         if len(embeddings) != len(batch):
             raise ValueError(
@@ -247,8 +263,17 @@ def _embed(texts: list[str], *, query: bool) -> list[list[float]]:
     RETRIEVAL_QUERY with no bge prefix, local bge with the prefix.
     Raises RuntimeError when no runtime can serve so callers can
     fall back to keyword retrieval."""
+    # A configured Gemini key pins the vector space: never fall
+    # through to a local runtime on Gemini failure (mixed spaces,
+    # and the ONNX load is the free-tier OOM this avoids). Local
+    # chain only when no key is configured or a local backend is
+    # forced (_backend_available filters forced/none).
+    if _forced_backend() is None and os.getenv("GEMINI_API_KEY"):
+        chain = ("gemini",)
+    else:
+        chain = _BACKENDS
     errors = []
-    for name in _BACKENDS:
+    for name in chain:
         if not _backend_available(name):
             continue
         try:

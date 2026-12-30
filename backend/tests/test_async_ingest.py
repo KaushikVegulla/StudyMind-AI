@@ -299,3 +299,89 @@ def test_other_owner_cannot_see_pending_document(async_env):
     finally:
         app.dependency_overrides[current_user_id] = \
             lambda: TEST_USER_ID
+
+
+def test_gemini_embedder_uses_hundred_chunk_batches(
+        async_env, monkeypatch):
+    captured, embed_calls = async_env
+    monkeypatch.setattr(embeddings, "active_embedder_name",
+                        lambda: "gemini")
+    ws = _workspace("Async Gemini Batch")
+    body = _upload(ws["id"], "large.txt", LARGE_TEXT).json()
+    assert body["status"] == "processing"
+    _run_captured(captured)
+    # 99 searchable chunks: one hosted batch, not seven local ones.
+    assert [len(call) for call in embed_calls] == [99]
+    assert _list_documents(ws["id"])[0]["status"] == "ready"
+
+
+def test_mid_loop_runtime_error_clears_partial_embeddings(
+        async_env, monkeypatch):
+    captured, _ = async_env
+    ws = _workspace("Async Partial")
+    body = _upload(ws["id"], "large.txt", LARGE_TEXT).json()
+    calls = {"n": 0}
+
+    def fail_second_batch(texts):
+        calls["n"] += 1
+        if calls["n"] == 2:
+            raise RuntimeError("embeddings went away mid-document")
+        return [[1.0] + [0.0] * 383 for _ in texts]
+
+    monkeypatch.setattr(embeddings, "embed_texts", fail_second_batch)
+    _run_captured(captured)
+
+    listed = _list_documents(ws["id"])
+    assert listed[0]["status"] == "ready"
+    assert "keyword fallback" in listed[0]["warning"]
+    # Never half-embedded: the first batch's vectors were cleared.
+    stored = get_repository().get_document_chunks(body["id"])
+    assert all(c["embedding"] is None for c in stored)
+    assert _ask(ws["id"])["citations"]  # keyword retrieval works
+
+
+def test_late_job_does_not_resurrect_stale_failed_document(async_env):
+    ws = _workspace("Async No Resurrect")
+    repo = get_repository()
+    doc = repo.create_document(
+        ws["id"], "stuck.txt", 1,
+        [{"page": 1, "index": 0, "text": SMALL_TEXT,
+          "embedding": None}],
+        status="processing")
+    repo.documents[doc["id"]]["created_at"] = (
+        datetime.now(timezone.utc) - timedelta(minutes=21)).isoformat()
+    assert _list_documents(ws["id"])[0]["status"] == "failed"
+
+    # The supposedly-dead job finally finishes: guarded transition
+    # must leave the stale-failed document failed.
+    documents_router._finish_ingest(
+        repo, doc["id"], ws["name"], "stuck.txt", None)
+    assert _list_documents(ws["id"])[0]["status"] == "failed"
+    assert repo.update_document_status(doc["id"], "ready") is None
+
+
+def test_background_failure_is_logged_and_status_write_guarded(
+        async_env, monkeypatch, caplog):
+    captured, _ = async_env
+    ws = _workspace("Async Guarded")
+    body = _upload(ws["id"], "large.txt", LARGE_TEXT).json()
+    assert body["status"] == "processing"
+
+    def boom(texts):
+        raise ValueError("secret internal detail")
+
+    monkeypatch.setattr(embeddings, "embed_texts", boom)
+    repo = get_repository()
+
+    def broken_status_write(*args, **kwargs):
+        raise ConnectionError("database down")
+
+    monkeypatch.setattr(repo, "update_document_status",
+                        broken_status_write)
+    # Neither the ingest failure nor the failed status write may
+    # escape the background job; both are logged with tracebacks.
+    with caplog.at_level("ERROR"):
+        _run_captured(captured)
+    assert "Background ingest failed" in caplog.text
+    assert "Could not mark document" in caplog.text
+    assert "secret internal detail" in caplog.text  # log only

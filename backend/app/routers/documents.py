@@ -1,5 +1,6 @@
 from __future__ import annotations
 
+import logging
 import os
 from concurrent.futures import ThreadPoolExecutor
 
@@ -18,6 +19,8 @@ from ..services.text_caps import ExtractedTextTooLargeError
 
 router = APIRouter(prefix="/documents", tags=["documents"])
 
+logger = logging.getLogger(__name__)
+
 # Async ingestion: embedding a large document inside the upload
 # request is what timed out / OOM-killed the free-tier instance
 # (a 259 KB DOCX is ~184 searchable chunks). Above this many
@@ -27,8 +30,12 @@ router = APIRouter(prefix="/documents", tags=["documents"])
 # Small documents keep the synchronous path exactly as before.
 ASYNC_INGEST_SEARCHABLE_THRESHOLD = 24
 # Chunks embedded (and written) per background batch, so progress
-# is persisted incrementally and peak memory stays bounded.
+# is persisted incrementally and peak memory stays bounded. The
+# hosted Gemini embedder takes 100 texts per request at no local
+# memory cost, so its batches match that; local runtimes keep the
+# smaller batch (embeddings.py sub-batches further for ONNX).
 INGEST_EMBED_BATCH_SIZE = 16
+INGEST_EMBED_BATCH_SIZE_GEMINI = 100
 
 # One worker: embedding jobs queue instead of competing for the
 # small instance's memory/CPU, and the single shared database
@@ -127,9 +134,16 @@ def _finish_ingest(repo, document_id: str, workspace_name: str,
     Failure honesty: an embedding RuntimeError (no runtime could
     serve) still marks the document ready with a keyword-fallback
     warning — the same fallback synchronous ingestion has always
-    used — while any other exception marks it failed with a
-    readable error and no internal detail. A document deleted
-    while processing simply has nothing left to finish."""
+    used — but any batches already persisted are cleared first, so
+    a ready document is never half-embedded (vector search would
+    silently cover only part of it). Any other exception marks it
+    failed with a readable error and no internal detail, and is
+    logged with its traceback. Status transitions are guarded to
+    documents still "processing" in the repository, so a document
+    the stale sweep already marked failed is never resurrected by
+    a late-finishing job. A document deleted while processing
+    simply has nothing left to finish."""
+    embedded_ids: list[str] = []
     try:
         chunks = repo.get_document_chunks(document_id)
         if not chunks:
@@ -141,8 +155,11 @@ def _finish_ingest(repo, document_id: str, workspace_name: str,
         searchable = [c for c in chunks
                       if c.get("parent_id")
                       or c["id"] not in parents_with_children]
-        for start in range(0, len(searchable), INGEST_EMBED_BATCH_SIZE):
-            batch = searchable[start:start + INGEST_EMBED_BATCH_SIZE]
+        batch_size = (INGEST_EMBED_BATCH_SIZE_GEMINI
+                      if embeddings.active_embedder_name() == "gemini"
+                      else INGEST_EMBED_BATCH_SIZE)
+        for start in range(0, len(searchable), batch_size):
+            batch = searchable[start:start + batch_size]
             try:
                 vectors = embeddings.embed_texts(
                     [_embedding_text(workspace_name, filename, c)
@@ -150,9 +167,15 @@ def _finish_ingest(repo, document_id: str, workspace_name: str,
             except RuntimeError:
                 # No embeddings runtime could serve: ready with
                 # keyword fallback, exactly the synchronous path's
-                # behaviour. (Only the embed call gets this
-                # treatment — a database RuntimeError below is a
-                # real failure, not a fallback.)
+                # behaviour. Clear any batches already persisted
+                # first — half-embedded is worse than none. (Only
+                # the embed call gets this treatment — a database
+                # RuntimeError elsewhere is a real failure, not a
+                # fallback.)
+                if embedded_ids:
+                    repo.set_chunk_embeddings(
+                        [(chunk_id, None)
+                         for chunk_id in embedded_ids])
                 fallback = ("Embeddings could not be created for "
                             "this document, so search will use "
                             "keyword fallback instead of vector "
@@ -167,15 +190,29 @@ def _finish_ingest(repo, document_id: str, workspace_name: str,
                     "embedding count does not match chunk count")
             repo.set_chunk_embeddings(
                 [(c["id"], vector) for c, vector in zip(batch, vectors)])
+            embedded_ids.extend(c["id"] for c in batch)
     except Exception:
-        repo.update_document_status(
-            document_id, "failed",
-            error="This document could not be processed. Please "
-                  "delete it and upload it again.",
-            warning=warning)
+        logger.exception(
+            "Background ingest failed for document %s", document_id)
+        try:
+            repo.update_document_status(
+                document_id, "failed",
+                error="This document could not be processed. Please "
+                      "delete it and upload it again.",
+                warning=warning)
+        except Exception:
+            # The status write itself failed (database down?): log
+            # and leave the row "processing" for the stale sweep
+            # rather than dying silently in the executor.
+            logger.exception(
+                "Could not mark document %s failed", document_id)
     else:
-        repo.update_document_status(document_id, "ready",
-                                    warning=warning)
+        try:
+            repo.update_document_status(document_id, "ready",
+                                        warning=warning)
+        except Exception:
+            logger.exception(
+                "Could not mark document %s ready", document_id)
 
 
 def _ingest_pages(repo, workspace: dict, filename: str,

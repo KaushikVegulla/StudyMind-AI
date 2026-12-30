@@ -263,7 +263,8 @@ class PostgresRepository:
         with self._conn.cursor() as cur:
             cur.execute(
                 "update documents set status = %s, error = %s, "
-                "warning = %s where id = %s returning id::text, "
+                "warning = %s where id = %s "
+                "and status = 'processing' returning id::text, "
                 "workspace_id::text, filename, pages, "
                 "coalesce(extractor, 'pypdf') as extractor, "
                 "coalesce(pages_needing_ocr, 0) as pages_needing_ocr, "
@@ -294,7 +295,9 @@ class PostgresRepository:
     def set_chunk_embeddings(self, pairs: list[tuple]) -> None:
         if not pairs:
             return
-        with self._conn.cursor() as cur:
+        # One transaction: a batch is stored whole or not at all,
+        # never half-written by a mid-executemany failure.
+        with self._conn.transaction(), self._conn.cursor() as cur:
             cur.executemany(
                 "update chunks set embedding = %s::vector where id = %s",
                 [(_vector_literal(vector), chunk_id)

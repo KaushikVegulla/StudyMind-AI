@@ -10,6 +10,11 @@
 // transition, so the UI polls it while anything is processing.
 
 export const POLL_INTERVAL_MS = 3_000;
+// Poll at most 10 minutes: the backend stale sweep marks a
+// document still processing after 20 minutes as failed, so
+// polling past ~10 minutes only waits on a job that either
+// finishes and shows on the next manual refresh or is healed to
+// failed by that sweep — never poll forever.
 export const POLL_MAX_MS = 10 * 60_000;
 
 export function docStatus(doc) {

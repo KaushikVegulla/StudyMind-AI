@@ -1,5 +1,7 @@
 -- StudyMind AI - Supabase Postgres + pgvector schema
--- Run in the Supabase SQL editor. Embeddings: BAAI/bge-small-en-v1.5, 384 dims.
+-- Run in the Supabase SQL editor. Embeddings: 384 dims — hosted Gemini gemini-embedding-001 when
+-- GEMINI_API_KEY is set, local BAAI/bge-small-en-v1.5 otherwise
+-- (different vector spaces; re-upload after switching).
 -- NOTE: chunks embedded with the old all-MiniLM-L6-v2 model must be
 -- re-embedded (re-upload) after this change - the vector space differs
 -- even though the dimension is the same.

@@ -87,8 +87,11 @@ class Repository(Protocol):
                         error: str | None = None,
                         warning: str | None = None) -> dict: ...
     # Internal (background ingest job): flip a document's status,
-    # replacing error/warning. Returns the updated document, or
-    # None when it no longer exists (deleted while processing).
+    # replacing error/warning. Guarded to documents still
+    # "processing": a late-finishing job must never resurrect a
+    # document the stale sweep already marked "failed" (or one
+    # already ready). Returns the updated document, or None when
+    # it no longer exists or is no longer processing.
     def update_document_status(self, document_id: str, status: str,
                                error: str | None = None,
                                warning: str | None = None) -> dict | None: ...
@@ -97,7 +100,8 @@ class Repository(Protocol):
     # which is why it takes no owner_id.
     def get_document_chunks(self, document_id: str) -> list[dict]: ...
     # Internal (background ingest job): store embeddings for
-    # (chunk_id, vector) pairs, one batch at a time.
+    # (chunk_id, vector) pairs, one batch at a time. A None vector
+    # clears a chunk's embedding (partial-batch rollback).
     def set_chunk_embeddings(self, pairs: list[tuple]) -> None: ...
     def list_documents(self, workspace_id: str | None = None,
                        owner_id: str | None = None) -> list[dict]: ...

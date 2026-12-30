@@ -179,7 +179,7 @@ class MemoryRepository:
                                error: str | None = None,
                                warning: str | None = None) -> dict | None:
         doc = self.documents.get(document_id)
-        if doc is None:
+        if doc is None or doc.get("status", "ready") != "processing":
             return None
         doc["status"] = status
         doc["error"] = error
@@ -201,7 +201,8 @@ class MemoryRepository:
         for chunk_id, vector in pairs:
             chunk = self.chunks.get(chunk_id)
             if chunk is not None:
-                chunk["embedding"] = list(vector)
+                chunk["embedding"] = (list(vector)
+                                      if vector is not None else None)
 
     @_locked
     def get_chunk(self, chunk_id: str,
