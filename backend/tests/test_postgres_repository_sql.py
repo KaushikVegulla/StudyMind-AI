@@ -108,6 +108,12 @@ def test_create_document_batched_parents_before_children_in_transaction():
     assert doc_params[0] == doc["id"]
     assert doc_params[1:9] == (WORKSPACE, "notes.docx", 2, "docx", 0,
                                "processing", None, "heads up")
+    assert "processing_started_at" in doc_sql
+    # Processing documents stamp the attempt start (= created_at
+    # here); the stale sweep keys off it, not created_at.
+    assert doc_params[9] is not None
+    assert doc_params[9] == doc_params[10]
+    assert doc["processing_started_at"] == doc["created_at"]
     assert len(conn.executemany_calls) == 1
     chunk_sql, rows = conn.executemany_calls[0]
     assert "insert into chunks" in chunk_sql
@@ -149,7 +155,8 @@ def test_list_documents_stale_sweep_anonymous_matches_nothing():
     # Anonymous predicate is `false`: the sweep can touch nothing.
     assert "update documents d set status = 'failed'" in stale_sql
     assert "and false and d.status = 'processing'" in stale_sql
-    assert "interval '20 minutes'" in stale_sql
+    assert ("coalesce(d.processing_started_at, d.created_at) "
+            "< now() - interval '20 minutes'") in stale_sql
     assert "and d.workspace_id = %s" in stale_sql
     assert stale_params == [STALE_PROCESSING_ERROR, WORKSPACE]
     assert "from documents d" in select_sql
@@ -182,13 +189,19 @@ def test_update_document_status_guarded_to_processing():
         "id": DOCUMENT, "workspace_id": WORKSPACE,
         "filename": "notes.docx", "pages": 1, "extractor": "docx",
         "pages_needing_ocr": 0, "status": "ready", "error": None,
-        "warning": None, "created_at": created, "chunk_count": 7}]
+        "warning": None, "processing_started_at": created,
+        "created_at": created, "chunk_count": 7}]
     doc = repo.update_document_status(DOCUMENT, "ready")
     sql, params = repo._conn.executed[0]
     # The guard is what stops a late job resurrecting a document
     # the stale sweep already marked failed.
     assert "where id = %s and coalesce(status, 'ready') = %s" in sql
-    assert params == ("ready", None, None, DOCUMENT, "processing")
+    # Entering processing restarts the stale-sweep clock.
+    assert ("processing_started_at = case when %s = 'processing' "
+            "then now() else processing_started_at end") in sql
+    assert params == ("ready", None, None, "ready", DOCUMENT,
+                      "processing")
+    assert doc["processing_started_at"] == created.isoformat()
     assert doc["status"] == "ready"
     assert doc["chunk_count"] == 7
     assert doc["created_at"] == created.isoformat()
@@ -220,3 +233,28 @@ def test_set_chunk_embeddings_batched_in_transaction_and_clears():
     repo.set_chunk_embeddings([])
     assert repo._conn.transactions == []
     assert repo._conn.executemany_calls == []
+
+
+def test_update_document_status_retry_restarts_stale_clock():
+    # Retrying a stale-failed document: the claim transition into
+    # "processing" must stamp processing_started_at=now(), or the
+    # next listing's stale sweep (keyed off that column) would
+    # instantly re-fail it for its ancient created_at.
+    repo = make_repo()
+    started = datetime(2026, 12, 30, 8, 0, tzinfo=timezone.utc)
+    repo._conn.fetchone_queue = [{
+        "id": DOCUMENT, "workspace_id": WORKSPACE,
+        "filename": "notes.docx", "pages": 1, "extractor": "docx",
+        "pages_needing_ocr": 0, "status": "processing",
+        "error": None, "warning": None,
+        "processing_started_at": started,
+        "created_at": datetime(2026, 12, 1, tzinfo=timezone.utc),
+        "chunk_count": 7}]
+    doc = repo.update_document_status(
+        DOCUMENT, "processing", expected_status="failed")
+    sql, params = repo._conn.executed[0]
+    assert ("processing_started_at = case when %s = 'processing' "
+            "then now() else processing_started_at end") in sql
+    assert params == ("processing", None, None, "processing",
+                      DOCUMENT, "failed")
+    assert doc["processing_started_at"] == started.isoformat()

@@ -76,8 +76,10 @@ class Repository(Protocol):
     # counts() counts ready documents/chunks only — but
     # list_documents includes every status so the owner can see a
     # document that is still processing or that failed. A document
-    # still "processing" more than 20 minutes after created_at is
-    # marked "failed" (interrupted) when listed: the background job
+    # still "processing" more than 20 minutes after
+    # processing_started_at (falling back to created_at for rows
+    # predating that column) is marked "failed" (interrupted)
+    # when listed: the background job
     # lives in this process, so a restart mid-ingest leaves exactly
     # that stale row behind, and listing is where it is healed.
     def create_document(self, workspace_id: str, filename: str, pages: int,

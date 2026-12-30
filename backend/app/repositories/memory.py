@@ -7,7 +7,8 @@ import math
 import threading
 from datetime import datetime, timedelta, timezone
 
-# A document still "processing" this long after creation is treated
+# A document still "processing" this long after its current
+# processing attempt started is treated
 # as interrupted (the background ingest job died with a process
 # restart) and marked "failed" when listed. Keep in step with the
 # Postgres repository.
@@ -165,12 +166,15 @@ class MemoryRepository:
                 "embedding": chunk.get("embedding"),
                 "parent_id": parent_id,
             }
+        now = datetime.now(timezone.utc).isoformat()
         doc = {"id": doc_id, "workspace_id": workspace_id, "filename": filename,
                "pages": pages, "chunk_count": len(chunks),
                "extractor": extractor,
                "pages_needing_ocr": pages_needing_ocr,
                "status": status, "error": error, "warning": warning,
-               "created_at": datetime.now(timezone.utc).isoformat()}
+               "processing_started_at": (
+                   now if status == "processing" else None),
+               "created_at": now}
         self.documents[doc_id] = doc
         return dict(doc)
 
@@ -186,6 +190,12 @@ class MemoryRepository:
         doc["status"] = status
         doc["error"] = error
         doc["warning"] = warning
+        if status == "processing":
+            # Fresh stale-sweep window for this attempt: retrying
+            # an old failed document must not be swept instantly
+            # because created_at is ancient.
+            doc["processing_started_at"] = datetime.now(
+                timezone.utc).isoformat()
         return dict(doc)
 
     @_locked
@@ -224,12 +234,15 @@ class MemoryRepository:
     def _mark_stale_processing(self, docs: list[dict]) -> None:
         """Heal documents whose background ingest job never finished
         (process restarted mid-ingest): still "processing" more than
-        STALE_PROCESSING_AFTER after creation means interrupted."""
+        STALE_PROCESSING_AFTER after the current attempt started
+        (created_at for rows predating processing_started_at)
+        means interrupted."""
         cutoff = datetime.now(timezone.utc) - STALE_PROCESSING_AFTER
         for doc in docs:
             if doc.get("status") != "processing":
                 continue
-            created = doc.get("created_at")
+            created = (doc.get("processing_started_at")
+                       or doc.get("created_at"))
             if not created:
                 continue
             try:

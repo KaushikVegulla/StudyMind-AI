@@ -142,7 +142,6 @@ def _finish_ingest(repo, document_id: str, workspace_name: str,
     the stale sweep already marked failed is never resurrected by
     a late-finishing job. A document deleted while processing
     simply has nothing left to finish."""
-    embedded_ids: list[str] = []
     try:
         chunks = repo.get_document_chunks(document_id)
         if not chunks:
@@ -166,15 +165,15 @@ def _finish_ingest(repo, document_id: str, workspace_name: str,
             except RuntimeError as exc:
                 # No embeddings runtime could serve: ready with
                 # keyword fallback, exactly the synchronous path's
-                # behaviour. Clear any batches already persisted
-                # first — half-embedded is worse than none. (Only
-                # the embed call gets this treatment — a database
-                # RuntimeError elsewhere is a real failure, not a
-                # fallback.)
-                if embedded_ids:
-                    repo.set_chunk_embeddings(
-                        [(chunk_id, None)
-                         for chunk_id in embedded_ids])
+                # behaviour. Clear embeddings across ALL searchable
+                # chunks first — half-embedded is worse than none,
+                # and a crashed earlier run (or retry of a partly
+                # embedded document) may have persisted vectors
+                # this attempt never touched. (Only the embed call
+                # gets this treatment — a database RuntimeError
+                # elsewhere is a real failure, not a fallback.)
+                repo.set_chunk_embeddings(
+                    [(c["id"], None) for c in searchable])
                 fallback = (
                     "Embeddings could not be created for this "
                     f"document ({embeddings.failure_label(exc)}), "
@@ -191,7 +190,6 @@ def _finish_ingest(repo, document_id: str, workspace_name: str,
                     "embedding count does not match chunk count")
             repo.set_chunk_embeddings(
                 [(c["id"], vector) for c, vector in zip(batch, vectors)])
-            embedded_ids.extend(c["id"] for c in batch)
     except Exception:
         logger.exception(
             "Background ingest failed for document %s", document_id)
@@ -382,7 +380,8 @@ async def retry_embeddings(document_id: str,
         logger.exception(
             "Could not schedule embedding retry for document %s",
             document_id)
-        restored = repo.update_document_status(
+        restored = await run_in_threadpool(
+            repo.update_document_status,
             document_id, document.get("status") or "ready",
             error=document.get("error"),
             warning=document.get("warning"))

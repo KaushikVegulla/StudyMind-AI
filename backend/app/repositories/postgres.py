@@ -236,10 +236,12 @@ class PostgresRepository:
             cur.execute(
                 "insert into documents (id, workspace_id, filename, "
                 "pages, extractor, pages_needing_ocr, status, error, "
-                "warning, created_at) "
-                "values (%s, %s, %s, %s, %s, %s, %s, %s, %s, %s)",
+                "warning, processing_started_at, created_at) "
+                "values (%s, %s, %s, %s, %s, %s, %s, %s, %s, %s, %s)",
                 (doc_id, workspace_id, filename, pages, extractor,
-                 pages_needing_ocr, status, error, warning, created_at),
+                 pages_needing_ocr, status, error, warning,
+                 created_at if status == "processing" else None,
+                 created_at),
             )
             if rows:
                 cur.executemany(
@@ -254,6 +256,9 @@ class PostgresRepository:
                 "chunk_count": len(chunks), "extractor": extractor,
                 "pages_needing_ocr": pages_needing_ocr,
                 "status": status, "error": error, "warning": warning,
+                "processing_started_at": (
+                    created_at.isoformat()
+                    if status == "processing" else None),
                 "created_at": created_at.isoformat()}
 
     @_locked
@@ -264,16 +269,24 @@ class PostgresRepository:
                                ) -> dict | None:
         with self._conn.cursor() as cur:
             cur.execute(
+                # Entering "processing" (upload claim / retry)
+                # restarts the stale-sweep clock; other transitions
+                # keep the attempt's start for the record.
                 "update documents set status = %s, error = %s, "
-                "warning = %s where id = %s "
+                "warning = %s, processing_started_at = "
+                "case when %s = 'processing' then now() "
+                "else processing_started_at end "
+                "where id = %s "
                 "and coalesce(status, 'ready') = %s returning id::text, "
                 "workspace_id::text, filename, pages, "
                 "coalesce(extractor, 'pypdf') as extractor, "
                 "coalesce(pages_needing_ocr, 0) as pages_needing_ocr, "
-                "status, error, warning, created_at, "
+                "status, error, warning, processing_started_at, "
+                "created_at, "
                 "(select count(*) from chunks c "
                 "where c.document_id = documents.id) as chunk_count",
-                (status, error, warning, document_id, expected_status),
+                (status, error, warning, status, document_id,
+                 expected_status),
             )
             row = cur.fetchone()
             return self._document_row(row) if row else None
@@ -314,9 +327,11 @@ class PostgresRepository:
             doc["status"] = "ready"
         doc.setdefault("error", None)
         doc.setdefault("warning", None)
-        created = doc.get("created_at")
-        if created is not None and not isinstance(created, str):
-            doc["created_at"] = created.isoformat()
+        doc.setdefault("processing_started_at", None)
+        for key in ("created_at", "processing_started_at"):
+            value = doc.get(key)
+            if value is not None and not isinstance(value, str):
+                doc[key] = value.isoformat()
         return doc
 
     @_locked
@@ -324,14 +339,16 @@ class PostgresRepository:
                        owner_id: str | None = None) -> list[dict]:
         predicate, params = self._owner_predicate(owner_id, alias="w")
         # Heal interrupted ingests first: a document still
-        # "processing" 20+ minutes after creation lost its
+        # "processing" 20+ minutes after its current attempt
+        # started (created_at for pre-column rows) lost its
         # background job to a process restart. Scoped to the
         # caller's visible documents, like the listing itself.
         stale_sql = (
             "update documents d set status = 'failed', error = %s "
             "from workspaces w where w.id = d.workspace_id "
             f"and {predicate} and d.status = 'processing' "
-            "and d.created_at < now() - interval '20 minutes'")
+            "and coalesce(d.processing_started_at, d.created_at) "
+            "< now() - interval '20 minutes'")
         stale_params = [STALE_PROCESSING_ERROR, *params]
         if workspace_id:
             stale_sql += " and d.workspace_id = %s"
@@ -343,7 +360,8 @@ class PostgresRepository:
                "d.pages, coalesce(d.extractor, 'pypdf') as extractor, "
                "coalesce(d.pages_needing_ocr, 0) as "
                "pages_needing_ocr, coalesce(d.status, 'ready') as "
-               "status, d.error, d.warning, d.created_at, "
+               "status, d.error, d.warning, "
+               "d.processing_started_at, d.created_at, "
                "(select count(*) from chunks c "
                "where c.document_id = d.id) as chunk_count "
                "from documents d "

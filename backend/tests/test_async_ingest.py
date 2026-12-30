@@ -273,9 +273,12 @@ def test_stale_processing_document_is_marked_failed_on_list(async_env):
         [{"page": 1, "index": 0, "text": SMALL_TEXT,
           "embedding": None}],
         status="processing")
-    # Simulate a process restart mid-ingest 21 minutes ago.
+    # Simulate a process restart mid-ingest 21 minutes ago, on a
+    # row predating processing_started_at (sweep falls back to
+    # created_at).
     repo.documents[doc["id"]]["created_at"] = (
         datetime.now(timezone.utc) - timedelta(minutes=21)).isoformat()
+    del repo.documents[doc["id"]]["processing_started_at"]
 
     listed = _list_documents(ws["id"])
     assert listed[0]["status"] == "failed"
@@ -351,6 +354,8 @@ def test_late_job_does_not_resurrect_stale_failed_document(async_env):
         status="processing")
     repo.documents[doc["id"]]["created_at"] = (
         datetime.now(timezone.utc) - timedelta(minutes=21)).isoformat()
+    repo.documents[doc["id"]]["processing_started_at"] = (
+        repo.documents[doc["id"]]["created_at"])
     assert _list_documents(ws["id"])[0]["status"] == "failed"
 
     # The supposedly-dead job finally finishes: guarded transition
@@ -436,3 +441,64 @@ def test_retry_embeddings_recovers_keyword_fallback_document(
     # Already embedded: nothing to retry.
     r = client.post(f"/api/documents/{body['id']}/retry-embeddings")
     assert r.status_code == 409
+
+
+def test_retry_of_stale_failed_document_gets_fresh_window(
+        async_env):
+    # Regression: the stale sweep used to key off created_at, so
+    # retrying a document created >20 minutes ago flipped it to
+    # processing and the very next listing swept it straight back
+    # to failed before the background job could run.
+    captured, _ = async_env
+    ws = _workspace("Retry Stale Failed")
+    repo = get_repository()
+    doc = repo.create_document(
+        ws["id"], "stuck.txt", 1,
+        [{"page": 1, "index": 0, "text": SMALL_TEXT,
+          "embedding": None}],
+        status="processing")
+    old = (datetime.now(timezone.utc)
+           - timedelta(minutes=21)).isoformat()
+    repo.documents[doc["id"]]["created_at"] = old
+    repo.documents[doc["id"]]["processing_started_at"] = old
+    assert _list_documents(ws["id"])[0]["status"] == "failed"
+
+    r = client.post(f"/api/documents/{doc['id']}/retry-embeddings")
+    assert r.status_code == 200
+    assert r.json()["status"] == "processing"
+    assert r.json()["processing_started_at"] > old
+    # Listing (which runs the stale sweep) must not re-fail it:
+    # the attempt clock restarted at the retry claim.
+    assert _list_documents(ws["id"])[0]["status"] == "processing"
+
+    _run_captured(captured)
+    assert _list_documents(ws["id"])[0]["status"] == "ready"
+
+
+def test_runtime_error_clears_prior_run_partial_embeddings(
+        async_env, monkeypatch):
+    # A crashed earlier run persisted embeddings for some chunks;
+    # this attempt fails on its first batch, so clearing only
+    # ids embedded in THIS attempt would leave the document
+    # half-embedded under a ready/keyword-fallback status.
+    captured, _ = async_env
+    ws = _workspace("Async Prior Partial")
+    body = _upload(ws["id"], "large.txt", LARGE_TEXT).json()
+    repo = get_repository()
+    stored = repo.get_document_chunks(body["id"])
+    searchable = [c for c in stored if c.get("parent_id")]
+    assert len(searchable) > 10
+    repo.set_chunk_embeddings(
+        [(c["id"], [1.0] + [0.0] * 383) for c in searchable[:10]])
+
+    def boom(texts):
+        raise RuntimeError("embeddings went away immediately")
+
+    monkeypatch.setattr(embeddings, "embed_texts", boom)
+    _run_captured(captured)
+
+    listed = _list_documents(ws["id"])
+    assert listed[0]["status"] == "ready"
+    assert "keyword fallback" in listed[0]["warning"]
+    stored = repo.get_document_chunks(body["id"])
+    assert all(c["embedding"] is None for c in stored)

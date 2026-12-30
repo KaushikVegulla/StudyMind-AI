@@ -69,6 +69,9 @@ export default function GeneratePanel({
   // Label of the generate/review/export action in flight, so its
   // controls disable instead of firing parallel LLM calls.
   const [busyAction, setBusyAction] = useState("");
+  // Document whose retry-embeddings POST is in flight: its
+  // button disables so a double click cannot double-claim.
+  const [retryingDocId, setRetryingDocId] = useState(null);
   // Bumped when a new document starts processing, so polling
   // (re)starts with a fresh time budget even if an earlier
   // document already exhausted one.
@@ -302,7 +305,9 @@ export default function GeneratePanel({
   }
 
   async function onRetryEmbeddings(doc) {
+    if (retryingDocId != null) return;
     const forWorkspace = workspaceId;
+    setRetryingDocId(doc.id);
     try {
       const r = await retryDocumentEmbeddings(doc.id);
       if (workspaceRef.current !== forWorkspace) return;
@@ -312,6 +317,8 @@ export default function GeneratePanel({
       if (workspaceRef.current === forWorkspace) {
         setMsg(readableErrorMessage(e, "Embedding retry failed"));
       }
+    } finally {
+      setRetryingDocId(null);
     }
   }
 
@@ -545,6 +552,7 @@ export default function GeneratePanel({
               type="button"
               className="doc-retry"
               aria-label={`Retry embeddings for ${doc.filename}`}
+              disabled={retryingDocId != null}
               onClick={() => onRetryEmbeddings(doc)}
             >
               Retry embeddings
