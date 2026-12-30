@@ -4,7 +4,7 @@ import re
 from datetime import date
 
 from fastapi import APIRouter, Depends, HTTPException
-from pydantic import BaseModel, Field, field_validator
+from pydantic import BaseModel, Field, field_validator, model_validator
 
 from ..repositories import get_repository
 from ..services.auth import current_user_id
@@ -14,7 +14,16 @@ router = APIRouter(prefix="/workspaces", tags=["workspaces"])
 
 class WorkspaceIn(BaseModel):
     name: str = Field(min_length=1, max_length=80)
-    description: str = ""
+    description: str = Field(default="", max_length=500)
+
+    @field_validator("name")
+    @classmethod
+    def _strip_name(cls, value: str) -> str:
+        # Whitespace-only names are empty names.
+        value = value.strip()
+        if not value:
+            raise ValueError("name must not be blank")
+        return value
 
 
 _DATE_RE = re.compile(r"^\d{4}-\d{2}-\d{2}$")
@@ -25,8 +34,32 @@ class WorkspacePatch(BaseModel):
     fields present in the request are changed; ``exam_date: null``
     clears the date, which is how the light planner turns off."""
     name: str | None = Field(default=None, min_length=1, max_length=80)
-    description: str | None = None
+    description: str | None = Field(default=None, max_length=500)
     exam_date: str | None = None
+
+    @model_validator(mode="after")
+    def _reject_explicit_nulls(self):
+        # Only exam_date may be nulled (that clears it). An
+        # explicit {"name": null} used to reach the database as a
+        # NOT NULL violation (500) on Postgres and a stored null
+        # that crashed later uploads on the memory backend; it is
+        # a 422 here, identically on both.
+        if "name" in self.model_fields_set and self.name is None:
+            raise ValueError("name must not be null")
+        if "description" in self.model_fields_set \
+                and self.description is None:
+            raise ValueError("description must not be null")
+        return self
+
+    @field_validator("name")
+    @classmethod
+    def _strip_name(cls, value: str | None) -> str | None:
+        if value is None:
+            return None
+        value = value.strip()
+        if not value:
+            raise ValueError("name must not be blank")
+        return value
 
     @field_validator("exam_date")
     @classmethod

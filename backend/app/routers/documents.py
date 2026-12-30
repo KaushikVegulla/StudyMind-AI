@@ -37,9 +37,7 @@ ASYNC_INGEST_SEARCHABLE_THRESHOLD = 24
 INGEST_EMBED_BATCH_SIZE = 16
 
 # One worker: embedding jobs queue instead of competing for the
-# small instance's memory/CPU, and the single shared database
-# connection (repositories lock around it) sees one writer at a
-# time. The job lives in this process — if the process restarts
+# small instance's memory/CPU and the shared embedding quota. The job lives in this process — if the process restarts
 # mid-ingest the document stays "processing" until the stale sweep
 # in list_documents marks it "failed" (interrupted) after 20
 # minutes, and the owner re-uploads. There is deliberately no

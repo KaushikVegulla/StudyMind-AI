@@ -37,18 +37,39 @@ papering over it.
   `Referrer-Policy: no-referrer`, and a restrictive
   `Content-Security-Policy: default-src 'none'; frame-ancestors 'none'`
   (the API serves JSON only).
-- **Per-IP rate limiting** on the chat and generate endpoints
-  (in-memory token bucket, `RATE_LIMIT_PER_MINUTE`, default 60),
-  returning `429` with `Retry-After`. This protects the shared
-  free-tier LLM quota from a single noisy client.
+- **Rate limiting** on chat, generate, document upload/link/
+  retry-embeddings and audio export (in-memory token buckets per
+  endpoint group, `RATE_LIMIT_PER_MINUTE`, default 60, with
+  `RATE_LIMIT_UPLOAD_PER_MINUTE` / `RATE_LIMIT_AUDIO_PER_MINUTE`
+  overrides), returning `429` with `Retry-After`. Buckets key on
+  the **verified** signed-in user's id (JWT `sub`, checked
+  against the cached Supabase JWKS) when a valid Bearer token is
+  present — token refresh keeps the same bucket, and forged or
+  rotating `Authorization` headers fall back to the client-IP
+  bucket instead of minting fresh per-token buckets. This
+  verified-user bucket is the primary defence for the shared
+  free-tier LLM/embedding/TTS quota. The anonymous IP bucket is
+  weaker: behind Render's proxy, uvicorn `--proxy-headers
+  --forwarded-allow-ips='*'` (render.yaml) trusts every hop, so
+  it takes the **leftmost** `X-Forwarded-For` entry as the client
+  IP. Proxies append to that header rather than replacing it, so
+  a client-supplied entry survives and an anonymous caller can
+  rotate it to evade the IP bucket. Render does not publish a
+  stable proxy address range or an overwritten client-IP header
+  this deployment can pin `--forwarded-allow-ips` to, so the IP
+  bucket is a noisy-neighbour brake, not a security boundary;
+  signed-in quota protection does not depend on it. Do not reuse
+  those flags where clients can reach uvicorn directly.
 - **Secrets only from the environment**: `GEMINI_API_KEY`,
   `GROQ_API_KEY` and `DATABASE_URL` are read from env vars, never
   logged, never returned in responses, and never committed (see
   `.env.example` for the full list).
-- **Prepared statements disabled** on the Postgres connection
+- **Prepared statements disabled** on Postgres pool connections
   (`prepare_threshold=None`): Supabase's transaction pooler recycles
   server connections, which otherwise breaks psycopg prepared
-  statements (`DuplicatePreparedStatement`).
+  statements (`DuplicatePreparedStatement`). Connections come from
+  a bounded, health-checked pool (`DB_POOL_*`, clamped), so a
+  dropped connection is replaced instead of bricking the API.
 - **Grounded answers**: chat answers are built only from retrieved
   chunks, citations are assigned by server code (never by the LLM),
   and weak matches are refused instead of answered from unrelated

@@ -3,6 +3,7 @@ sys.path.insert(0, str(pathlib.Path(__file__).resolve().parents[1]))
 
 import io
 import types
+from contextlib import contextmanager
 from datetime import datetime, timedelta, timezone
 
 import httpx
@@ -632,11 +633,11 @@ def test_rate_limiter_refills_over_time():
 
 # -- Postgres repository: pooler-safe connection -----------------------------------
 
-def test_postgres_connect_disables_prepared_statements(monkeypatch):
+def test_postgres_pool_disables_prepared_statements(monkeypatch):
     """Regression test for the live DuplicatePreparedStatement 500s:
     psycopg prepared statements clash with Supabase's transaction
-    pooler, so the repository must connect with
-    prepare_threshold=None."""
+    pooler, so pool connections must use prepare_threshold=None.
+    Also pins the bounded pool + health check (Wave 3)."""
     import app.repositories.postgres as pg_module
 
     recorded = {}
@@ -655,20 +656,38 @@ def test_postgres_connect_disables_prepared_statements(monkeypatch):
         def cursor(self):
             return FakeCursor()
 
-    fake_psycopg = types.ModuleType("psycopg")
+    class FakePool:
+        check_connection = staticmethod(lambda conn: None)
 
-    def fake_connect(url, **kwargs):
-        recorded["url"] = url
-        recorded.update(kwargs)
-        return FakeConn()
+        def __init__(self, conninfo, **kwargs):
+            recorded["conninfo"] = conninfo
+            recorded.update(kwargs)
 
-    fake_psycopg.connect = fake_connect
+        @contextmanager
+        def connection(self):
+            yield FakeConn()
+
+        def close(self):
+            recorded["closed"] = True
+
     fake_rows = types.ModuleType("psycopg.rows")
     fake_rows.dict_row = object()
-    fake_psycopg.rows = fake_rows
-    monkeypatch.setitem(sys.modules, "psycopg", fake_psycopg)
+    fake_pool_module = types.ModuleType("psycopg_pool")
+    fake_pool_module.ConnectionPool = FakePool
     monkeypatch.setitem(sys.modules, "psycopg.rows", fake_rows)
+    monkeypatch.setitem(sys.modules, "psycopg_pool", fake_pool_module)
+    for name in ("DB_POOL_MIN_SIZE", "DB_POOL_MAX_SIZE",
+                 "DB_POOL_TIMEOUT", "DB_POOL_MAX_IDLE",
+                 "DB_POOL_MAX_LIFETIME"):
+        monkeypatch.delenv(name, raising=False)
 
     repo = pg_module.PostgresRepository("postgresql://user:pass@host/db")
-    assert recorded["prepare_threshold"] is None
+    assert recorded["kwargs"]["prepare_threshold"] is None
+    assert recorded["kwargs"]["autocommit"] is True
+    assert recorded["check"] is FakePool.check_connection
+    assert recorded["min_size"] == 1
+    assert recorded["max_size"] == 5
+    assert recorded["timeout"] == 10.0
     assert repo.name == "postgres"
+    repo.close()
+    assert recorded["closed"] is True

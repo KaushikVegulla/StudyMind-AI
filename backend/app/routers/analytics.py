@@ -27,15 +27,16 @@ def overview(workspace_id: str | None = None,
         if not ws:
             raise HTTPException(404, "Workspace not found")
         # Ready-only documents, matching counts(): processing or
-        # failed uploads are not study material yet. list_chunks
-        # already returns ready-document chunks only.
+        # failed uploads are not study material yet.
         totals = {"workspaces": 1,
                   "documents": len([
                       d for d in repo.list_documents(
                           workspace_id, owner_id=user_id)
                       if d.get("status", "ready") == "ready"]),
-                  "chunks": len(repo.list_chunks(
-                      workspace_id, owner_id=user_id))}
+                  # Counted in the repository query, not by loading
+                  # every chunk (embeddings included) to len() it.
+                  "chunks": repo.count_ready_chunks(
+                      workspace_id, owner_id=user_id)}
         # The exam countdown belongs to one subject: only the scoped
         # overview carries the workspace's exam date (Runner-up 5).
         exam_date = ws.get("exam_date")

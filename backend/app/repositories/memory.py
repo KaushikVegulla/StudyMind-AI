@@ -54,6 +54,18 @@ class MemoryRepository:
     def _next_id(self, prefix: str) -> str:
         return f"{prefix}_{next(self._ids)}"
 
+    def close(self) -> None:
+        """No-op: nothing to release (Postgres closes its pool)."""
+
+    def _invalidate_workspace_cache(self, workspace_id: str) -> None:
+        """Drop workspace-scoped generation cache: new/changed/
+        removed material makes it stale. Document-scoped payloads
+        for other documents stay valid. Mirrors the Postgres
+        transaction-side invalidation."""
+        self.generated = {
+            k: v for k, v in self.generated.items()
+            if not (k[0] == workspace_id and k[1] is None)}
+
     # -- lifecycle ---------------------------------------------------------
     # No seeding: subjects are created by signed-in users only.
     # Startup never creates workspaces.
@@ -176,6 +188,7 @@ class MemoryRepository:
                    now if status == "processing" else None),
                "created_at": now}
         self.documents[doc_id] = doc
+        self._invalidate_workspace_cache(workspace_id)
         return self._with_embedding_counts(doc)
 
     @_locked
@@ -190,6 +203,10 @@ class MemoryRepository:
         doc["status"] = status
         doc["error"] = error
         doc["warning"] = warning
+        if status == "ready":
+            # Material just became visible; anything generated
+            # while it processed is stale.
+            self._invalidate_workspace_cache(doc["workspace_id"])
         if status == "processing":
             # Fresh stale-sweep window for this attempt: retrying
             # an old failed document must not be swept instantly
@@ -308,11 +325,15 @@ class MemoryRepository:
                            if card.get("document_id") != document_id}
         self.generated = {k: v for k, v in self.generated.items()
                           if k[1] != document_id}
+        self._invalidate_workspace_cache(doc["workspace_id"])
         return True
 
     @_locked
     def list_chunks(self, workspace_id: str | None = None,
-                    owner_id: str | None = None) -> list[dict]:
+                    owner_id: str | None = None,
+                    searchable_only: bool = False,
+                    include_embeddings: bool = True,
+                    document_id: str | None = None) -> list[dict]:
         # Ready documents only: processing/failed chunks are
         # invisible to chat, generation and every other reader.
         chunks = [dict(c) for c in self.chunks.values()
@@ -320,16 +341,45 @@ class MemoryRepository:
                   and self._document_ready(c["document_id"])]
         if workspace_id:
             chunks = [c for c in chunks if c["workspace_id"] == workspace_id]
+        if document_id:
+            chunks = [c for c in chunks if c["document_id"] == document_id]
+        if searchable_only:
+            parents = {c.get("parent_id") for c in chunks
+                       if c.get("parent_id")}
+            chunks = [c for c in chunks
+                      if c.get("parent_id") or c["id"] not in parents]
+        if not include_embeddings:
+            for chunk in chunks:
+                chunk["embedding"] = None
         return chunks
+
+    def count_ready_chunks(self, workspace_id: str | None = None,
+                           owner_id: str | None = None) -> int:
+        return len(self.list_chunks(workspace_id, owner_id=owner_id))
+
+    @_locked
+    def get_chunks_by_ids(self, chunk_ids: list[str],
+                          owner_id: str | None = None) -> list[dict]:
+        """Batch fetch by id (parent-context expansion), same
+        owner + ready scoping as get_chunk, no embeddings."""
+        wanted = set(chunk_ids)
+        return [{**dict(c), "embedding": None}
+                for c in self.chunks.values()
+                if c["id"] in wanted
+                and self._workspace_visible(c["workspace_id"], owner_id)
+                and self._document_ready(c["document_id"])]
 
     # -- vector search -------------------------------------------------------
     @_locked
     def search_by_embedding(self, embedding: list[float],
                             workspace_id: str | None,
                             top_k: int = 4,
-                            owner_id: str | None = None) -> list[dict]:
+                            owner_id: str | None = None,
+                            searchable_only: bool = False) -> list[dict]:
         candidates = [dict(c) for c in
-                      self.list_chunks(workspace_id, owner_id=owner_id)
+                      self.list_chunks(
+                          workspace_id, owner_id=owner_id,
+                          searchable_only=searchable_only)
                       if c.get("embedding")]
         for chunk in candidates:
             chunk["similarity"] = _cosine(embedding, chunk["embedding"])
@@ -341,14 +391,17 @@ class MemoryRepository:
     def search_by_keyword(self, question: str,
                           workspace_id: str | None,
                           top_k: int = 20,
-                          owner_id: str | None = None) -> list[dict]:
+                          owner_id: str | None = None,
+                          searchable_only: bool = False) -> list[dict]:
         import re
 
         from ..services.rag import _terms, keyword_score
 
         terms = _terms(question)
         hits = []
-        for chunk in self.list_chunks(workspace_id, owner_id=owner_id):
+        for chunk in self.list_chunks(
+                workspace_id, owner_id=owner_id,
+                searchable_only=searchable_only):
             score = keyword_score(terms, chunk["text"])
             if score > 0:
                 chunk = dict(chunk)
@@ -451,7 +504,25 @@ class MemoryRepository:
                        owner_id: str | None = None) -> None:
         if not self._workspace_visible(workspace_id, owner_id):
             return
-        self.generated[(workspace_id, document_id, kind, count)] = dict(payload)
+        key = (workspace_id, document_id, kind, count)
+        # Re-insert so insertion order tracks recency: replacing
+        # an existing key in place would leave latest_generated
+        # returning an older payload as "most recent".
+        self.generated.pop(key, None)
+        self.generated[key] = dict(payload)
+
+    @_locked
+    def invalidate_generated(self, workspace_id: str,
+                             document_id: str | None = None,
+                             owner_id: str | None = None) -> int:
+        if not self._workspace_visible(workspace_id, owner_id):
+            return 0
+        before = len(self.generated)
+        self.generated = {
+            k: v for k, v in self.generated.items()
+            if not (k[0] == workspace_id
+                    and (k[1] is None or k[1] == document_id))}
+        return before - len(self.generated)
 
     @_locked
     def latest_generated(self, workspace_id: str,

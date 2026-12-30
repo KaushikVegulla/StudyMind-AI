@@ -37,7 +37,7 @@ from fastapi import APIRouter, Depends, HTTPException
 from pydantic import BaseModel, Field
 
 from ..repositories import get_repository
-from ..services import llm, quiz_validation, rag, scheduling
+from ..services import llm, quiz_validation, scheduling
 from ..services.auth import current_user_id
 
 router = APIRouter(prefix="/generate", tags=["generate"])
@@ -95,11 +95,12 @@ def _chunks_for(body: GenerateIn, user_id: str | None = None) -> list[dict]:
                      "upload it again.")
     # Parent chunks that have children are represented by their
     # children here too, so generation never sees the same passage
-    # twice (parent-child retrieval, services/rag.py).
-    chunks = rag.searchable_only(
-        repo.list_chunks(body.workspace_id, owner_id=user_id))
-    if body.document_id:
-        chunks = [c for c in chunks if c["document_id"] == body.document_id]
+    # twice (parent-child retrieval, services/rag.py). Filtering
+    # and document scoping happen in the repository query, and
+    # embeddings are not transferred — generation reads text only.
+    chunks = repo.list_chunks(
+        body.workspace_id, owner_id=user_id, searchable_only=True,
+        include_embeddings=False, document_id=body.document_id)
     if not chunks:
         if any(d.get("status") == "processing" for d in documents):
             raise HTTPException(

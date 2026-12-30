@@ -5,7 +5,18 @@ services:
     plan: free
     rootDir: backend
     buildCommand: pip install -r requirements.txt
-    startCommand: uvicorn app.main:app --host 0.0.0.0 --port $PORT
+    # --proxy-headers: Render terminates TLS at its edge and appends
+    # to X-Forwarded-For; without this every request looks like it
+    # comes from the proxy and per-IP rate limiting collapses into
+    # one bucket for all users. Honest limit: forwarded-allow-ips='*'
+    # trusts every hop, so uvicorn takes the leftmost X-Forwarded-For
+    # entry, which a client can supply itself (proxies append, they
+    # do not replace) — the anonymous IP bucket is rotatable, and
+    # the verified-user rate-limit bucket is the primary defence
+    # (docs/SECURITY.md). Render publishes no stable proxy range to
+    # pin this to. Do not copy these flags to a deployment where
+    # clients can reach uvicorn directly.
+    startCommand: uvicorn app.main:app --host 0.0.0.0 --port $PORT --proxy-headers --forwarded-allow-ips='*'
     healthCheckPath: /health
     envVars:
       - key: LLM_PROVIDER
@@ -19,4 +30,8 @@ services:
     #   GEMINI_API_KEY   your free Gemini key from Google AI Studio
     #   CORS_ORIGINS     the Vercel frontend URL, once it exists
     #   DATABASE_URL     Supabase connection string, once that project exists
+    # Optional tuning (sane defaults, clamped): DB_POOL_MIN_SIZE,
+    # DB_POOL_MAX_SIZE, DB_POOL_TIMEOUT, DB_POOL_MAX_IDLE,
+    # DB_POOL_MAX_LIFETIME, RATE_LIMIT_PER_MINUTE,
+    # RATE_LIMIT_UPLOAD_PER_MINUTE, RATE_LIMIT_AUDIO_PER_MINUTE.
     # Without them the service still runs: extractive answers, in-memory data.

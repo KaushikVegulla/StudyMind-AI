@@ -3,25 +3,56 @@ from __future__ import annotations
 import json
 import logging
 import os
+import re
+from contextlib import asynccontextmanager
 
 from dotenv import load_dotenv
 from fastapi import Depends, FastAPI, Request
 from fastapi.middleware.cors import CORSMiddleware
 from fastapi.responses import JSONResponse
+from starlette.concurrency import run_in_threadpool
 
 from .repositories import get_repository
 from .routers import analytics, chat, documents, export, generate, workspaces
-from .services.auth import current_user_id
+from .services.auth import current_user_id, verify_access_token
 from .services.rate_limit import RateLimiter
 
 load_dotenv()
 
-app = FastAPI(title="StudyMind AI", version="0.2.0",
-              description="RAG-based AI study assistant - answers with page citations")
-
 logger = logging.getLogger(__name__)
 
-origins = (os.getenv("CORS_ORIGINS") or "http://localhost:5173").split(",")
+
+@asynccontextmanager
+async def lifespan(_app: FastAPI):
+    yield
+    # Release the Postgres pool on shutdown instead of leaving
+    # connections for the database to time out.
+    try:
+        get_repository().close()
+    except Exception:
+        logger.exception("Repository close failed on shutdown")
+
+
+app = FastAPI(title="StudyMind AI", version="0.2.0",
+              description="RAG-based AI study assistant - answers with page citations",
+              lifespan=lifespan)
+
+
+def parse_cors_origins(raw: str | None) -> list[str]:
+    """Exact CORS origins from the environment: whitespace around
+    entries is stripped (a pasted "https://a, https://b" list
+    otherwise silently never matches the second origin), empties
+    dropped, duplicates removed. No wildcards are invented here —
+    an origin is allowed only if it is listed."""
+    seen: list[str] = []
+    for entry in (raw or "").split(","):
+        origin = entry.strip().rstrip("/")
+        if origin and origin not in seen:
+            seen.append(origin)
+    return seen or ["http://localhost:5173"]
+
+
+origins = parse_cors_origins(os.getenv("CORS_ORIGINS"))
 
 # -- security headers -----------------------------------------------------
 # Applied to every response, including errors. The CSP is restrictive
@@ -128,44 +159,115 @@ async def unhandled_exception_handler(request: Request,
 
 
 # -- rate limiting ----------------------------------------------------------
-# Per-IP token bucket on the endpoints that spend LLM quota or CPU:
-# chat, generate and link ingestion (which spends network/CPU on
-# a user-supplied URL). The limit is env-tunable (RATE_LIMIT_PER_MINUTE,
-# default 60); 0 disables limiting.
-def _rate_limit_per_minute() -> int:
+# Token buckets on the endpoints that spend LLM quota, CPU or
+# bandwidth: chat, generate, document upload/link/retry-embeddings
+# (embedding quota + extraction CPU) and audio export (TTS quota,
+# re-synthesised per download). Each endpoint group has its own
+# bucket per identity, so a burst of uploads cannot starve chat.
+# Identity is the verified signed-in user's id (JWT ``sub`` via
+# the cached-JWKS verifier) when a valid Bearer token is present,
+# so token refresh keeps the same bucket and a forged/rotating
+# Authorization header cannot mint fresh buckets; missing or
+# invalid tokens fall back to the client IP. Behind Render's
+# proxy that IP comes from uvicorn --proxy-headers (render.yaml)
+# with forwarded-allow-ips='*', which trusts the leftmost
+# X-Forwarded-For entry — client-supplied entries survive proxy
+# appending, so the anonymous IP bucket is spoofable by header
+# rotation and the verified-user bucket is the primary defence
+# (docs/SECURITY.md). Limits are
+# env-tunable: RATE_LIMIT_PER_MINUTE (default 60) for every group,
+# with RATE_LIMIT_UPLOAD_PER_MINUTE / RATE_LIMIT_AUDIO_PER_MINUTE
+# overrides; 0 disables a group.
+def _env_limit(name: str, default: int) -> int:
     try:
-        return int(os.getenv("RATE_LIMIT_PER_MINUTE") or 60)
+        return int(os.getenv(name) or default)
     except ValueError:
-        return 60
+        return default
 
 
-RATE_LIMITED_PREFIXES = ("/api/chat", "/api/generate",
-                         "/api/documents/from-link")
-rate_limiter = RateLimiter(_rate_limit_per_minute())
+def _rate_limit_per_minute() -> int:
+    return _env_limit("RATE_LIMIT_PER_MINUTE", 60)
+
+
+_BASE_LIMIT = _rate_limit_per_minute()
+RATE_LIMITERS = {
+    "chat": RateLimiter(_BASE_LIMIT),
+    "generate": RateLimiter(_BASE_LIMIT),
+    "upload": RateLimiter(
+        _env_limit("RATE_LIMIT_UPLOAD_PER_MINUTE", _BASE_LIMIT)),
+    "audio": RateLimiter(
+        _env_limit("RATE_LIMIT_AUDIO_PER_MINUTE", _BASE_LIMIT)),
+}
+# Back-compat name: the chat limiter.
+rate_limiter = RATE_LIMITERS["chat"]
+
+# (methods or None for any, path prefix, group). Document reads
+# (GET list) stay unlimited; only the expensive writes limit.
+RATE_LIMIT_RULES = (
+    (None, "/api/chat", "chat"),
+    (None, "/api/generate", "generate"),
+    ({"POST"}, "/api/documents/upload", "upload"),
+    ({"POST"}, "/api/documents/from-link", "upload"),
+    ({"GET"}, "/api/export/audio-overview", "audio"),
+)
+_RETRY_EMBEDDINGS_RE = re.compile(
+    r"^/api/documents/[^/]+/retry-embeddings$")
+
+
+def _rate_limit_group(method: str, path: str) -> str | None:
+    for methods, prefix, group in RATE_LIMIT_RULES:
+        if path.startswith(prefix) and \
+                (methods is None or method in methods):
+            return group
+    if method == "POST" and _RETRY_EMBEDDINGS_RE.match(path):
+        return "upload"
+    return None
+
+
+def _rate_limit_identity(scope) -> str:
+    for name, value in scope.get("headers") or []:
+        if name.lower() != b"authorization" or not value:
+            continue
+        scheme, _, token = value.decode("latin-1").partition(" ")
+        if scheme.lower() == "bearer" and token.strip():
+            user_id = verify_access_token(token.strip())
+            if user_id:
+                return f"user:{user_id}"
+        break
+    client = scope.get("client")
+    return f"ip:{client[0]}" if client else "ip:unknown"
 
 
 class RateLimitMiddleware:
-    """Pure ASGI middleware: 429 with Retry-After when a client's
-    bucket for the chat/generate endpoints is empty."""
+    """Pure ASGI middleware: 429 with Retry-After when the
+    caller's bucket for this endpoint group is empty."""
 
-    def __init__(self, app, limiter: RateLimiter = rate_limiter) -> None:
+    def __init__(self, app, limiter: RateLimiter | None = None,
+                 limiters: dict | None = None) -> None:
         self.app = app
-        self.limiter = limiter
+        # Tests inject one limiter for every group.
+        self.limiters = limiters or (
+            {group: limiter for group in RATE_LIMITERS}
+            if limiter is not None else RATE_LIMITERS)
 
     async def __call__(self, scope, receive, send):
-        if scope["type"] != "http" or self.limiter.limit_per_minute <= 0:
+        if scope["type"] != "http":
             await self.app(scope, receive, send)
             return
-        path = scope.get("path", "")
-        if not path.startswith(RATE_LIMITED_PREFIXES):
+        group = _rate_limit_group(scope.get("method", ""),
+                                  scope.get("path", ""))
+        limiter = self.limiters.get(group) if group else None
+        if limiter is None or limiter.limit_per_minute <= 0:
             await self.app(scope, receive, send)
             return
-        client = scope.get("client")
-        key = client[0] if client else "unknown"
-        if self.limiter.allow(key):
+        # Group in the key too: buckets stay separate even if
+        # groups ever share one limiter instance.
+        identity = await run_in_threadpool(_rate_limit_identity, scope)
+        key = f"{group}:{identity}"
+        if limiter.allow(key):
             await self.app(scope, receive, send)
             return
-        retry_after = self.limiter.retry_after_seconds(key)
+        retry_after = limiter.retry_after_seconds(key)
         body = json.dumps(
             {"detail": "Rate limit exceeded. Slow down and retry."}).encode()
         await send({
@@ -191,8 +293,13 @@ class RateLimitMiddleware:
 # all and cannot provide it).
 app.add_middleware(RateLimitMiddleware)
 app.add_middleware(JsonServerErrorMiddleware)
-app.add_middleware(CORSMiddleware, allow_origins=origins,
-                   allow_methods=["*"], allow_headers=["*"])
+app.add_middleware(
+    CORSMiddleware, allow_origins=origins,
+    allow_methods=["GET", "POST", "PATCH", "DELETE", "OPTIONS"],
+    allow_headers=["Authorization", "Content-Type"],
+    # The frontend reads the download filename cross-origin.
+    expose_headers=["Content-Disposition"],
+    max_age=600)
 app.add_middleware(SecurityHeadersMiddleware)
 
 app.include_router(workspaces.router, prefix="/api")
@@ -210,10 +317,22 @@ def health(user_id: str | None = Depends(current_user_id)):
 
     repo = get_repository()
     embedder = active_embedder_name()
-    return {"status": "ok", "service": "studymind-backend",
+    base = {"service": "studymind-backend",
             "persistence": repo.name,
             "embeddings": embedder if embedder else "not_installed",
-            "llm_provider": configured_provider() or "not_configured",
-            # Counts are scoped to the caller (anonymous = zero)
-            # so health cannot leak other tenants' totals.
-            **repo.counts(owner_id=user_id)}
+            "llm_provider": configured_provider() or "not_configured"}
+    try:
+        # Counts are scoped to the caller (anonymous = zero)
+        # so health cannot leak other tenants' totals.
+        counts = repo.counts(owner_id=user_id)
+    except Exception:
+        # Database unreachable / pool exhausted: say so honestly
+        # with a 503 degraded body (no internal detail), instead
+        # of a generic 500 that looks like an app bug. Render's
+        # health check then also sees the instance as unhealthy.
+        logger.exception("Health check could not reach the database")
+        return JSONResponse(
+            status_code=503,
+            content={"status": "degraded", **base,
+                     "workspaces": 0, "documents": 0, "chunks": 0})
+    return {"status": "ok", **base, **counts}
