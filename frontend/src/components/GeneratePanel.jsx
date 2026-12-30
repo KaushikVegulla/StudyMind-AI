@@ -8,7 +8,7 @@ import {
 } from "../documents";
 import SubjectChips from "./SubjectChips";
 import GenerationView from "./GenerationViews";
-import { normalizeGeneration } from "../generation";
+import { nextGenerationKey, normalizeGeneration } from "../generation";
 
 const GRADE_BUTTONS = [
   { label: "Again", grade: 1 },
@@ -52,6 +52,10 @@ export default function GeneratePanel({
   subjectsLoading,
 }) {
   const [gen, setGen] = useState(null);
+  // Monotonic per generation result; used as GenerationView's
+  // key so each new quiz/flashcard set mounts with fresh
+  // answer/position state instead of inheriting the last one.
+  const [genKey, setGenKey] = useState(0);
   const [msg, setMsg] = useState("");
   const [due, setDue] = useState(null);
   const [flipped, setFlipped] = useState(false);
@@ -331,7 +335,7 @@ export default function GeneratePanel({
     }
   }
 
-  async function run(kind) {
+  async function run(kind, { force = false } = {}) {
     if (busyAction) return;
     if (docs !== null && docs.length === 0) {
       setGen(null);
@@ -342,9 +346,10 @@ export default function GeneratePanel({
     setBusyAction(kind);
     setMsg("Generating…");
     try {
-      const r = await generate(kind, forWorkspace, count);
+      const r = await generate(kind, forWorkspace, count, { force });
       if (workspaceRef.current !== forWorkspace) return;
       setGen(normalizeGeneration(kind, r));
+      setGenKey((k) => nextGenerationKey(k));
       setMindMap(null); setAudio(null); setDue(null);
       setMsg("");
       if (kind === "flashcards") onDataChanged?.();
@@ -625,10 +630,11 @@ export default function GeneratePanel({
         — as plain links, not primary buttons. Generated items are saved, so they survive leaving the chat.
       </p>
 
-      {busyAction && ["summary","flashcards","quiz"].includes(busyAction) && (
-        <p className="mode" role="status">Generating…</p>
-      )}
-      <GenerationView data={gen} onRetryQuiz={() => run("quiz")} />
+      <GenerationView
+        key={genKey}
+        data={gen}
+        onRetryQuiz={() => run("quiz", { force: true })}
+      />
       {mindMap && (
         <div className="mindmap">
           {mindMap.mode === "extractive_scaffold" ? (

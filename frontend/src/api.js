@@ -157,11 +157,18 @@ export function uploadPdf(workspaceId, file) {
 }
 
 // count is the user's explicit choice from the UI selector;
-// it is always sent, never assumed here.
-export function generate(kind, workspaceId, count) {
+// it is always sent, never assumed here. force bypasses the
+// backend generation cache ("New questions" must not return the
+// cached quiz); ordinary generation stays cache-first to save
+// free-tier LLM quota.
+export function generateBody(workspaceId, count, { force = false } = {}) {
+  return { workspace_id: workspaceId, count, force: Boolean(force) };
+}
+
+export function generate(kind, workspaceId, count, options) {
   return apiFetch(`/api/generate/${encodeURIComponent(kind)}`, {
     method: "POST",
-    json: { workspace_id: workspaceId, count },
+    json: generateBody(workspaceId, count, options),
     timeoutMs: TIMEOUT_MS.llm,
     fallback: "Generation failed",
   });

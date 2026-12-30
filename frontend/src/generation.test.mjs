@@ -1,10 +1,11 @@
 import assert from "node:assert/strict";
 import test from "node:test";
 import {
-  answerQuizQuestion, createQuizState, isRefusal, normalizeFlashcards,
-  normalizeGeneration, normalizeQuiz, normalizeSummary, quizScore,
-  visibleCitations,
+  answerQuizQuestion, createQuizState, isRefusal, nextGenerationKey,
+  normalizeFlashcards, normalizeGeneration, normalizeQuiz,
+  normalizeSummary, quizAttempted, quizScore, visibleCitations,
 } from "./generation.js";
+import { generateBody } from "./api.js";
 
 test("summary normalizes llm and scaffold shapes, hides mode names", () => {
   const a = normalizeSummary({ summary: "One.\n\nTwo.", mode: "llm", sources: [1, 1, 2] });
@@ -56,6 +57,36 @@ test("quiz state locks first attempt and scores", () => {
   assert.deepEqual(quizScore(qs, st), { answered: 1, correct: 0, total: 2, done: false });
   st = answerQuizQuestion(st, 1, 1);
   assert.deepEqual(quizScore(qs, st), { answered: 2, correct: 1, total: 2, done: true });
+});
+
+test("generation key is monotonic, so each result remounts fresh", () => {
+  let key = 0;
+  const seen = [key];
+  for (let i = 0; i < 5; i += 1) { key = nextGenerationKey(key); seen.push(key); }
+  assert.deepEqual(seen, [0, 1, 2, 3, 4, 5]);
+  assert.equal(nextGenerationKey(undefined), 1);
+});
+
+test("missing quiz answer slots are unattempted, never locked or scored", () => {
+  assert.equal(quizAttempted(undefined), false);
+  assert.equal(quizAttempted(null), false);
+  assert.equal(quizAttempted(0), true);
+  const qs = normalizeQuiz({ quiz: [
+    { question: "Q1", options: ["a", "b"], answer: "a" },
+    { question: "Q2", options: ["a", "b"], answer: "b" },
+  ] }).questions;
+  // State sized for a shorter previous quiz: slot 1 is undefined.
+  let st = { answers: [0] };
+  assert.deepEqual(quizScore(qs, st), { answered: 1, correct: 1, total: 2, done: false });
+  st = answerQuizQuestion(st, 1, 1);
+  assert.deepEqual(quizScore(qs, st), { answered: 2, correct: 2, total: 2, done: true });
+});
+
+test("generate body carries force only when asked (New questions)", () => {
+  assert.deepEqual(generateBody("ws1", 5), { workspace_id: "ws1", count: 5, force: false });
+  assert.deepEqual(
+    generateBody("ws1", 5, { force: true }),
+    { workspace_id: "ws1", count: 5, force: true });
 });
 
 test("refusals hide citations, answers keep them", () => {

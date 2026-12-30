@@ -1,6 +1,6 @@
 import { useState } from "react";
 import {
-  answerQuizQuestion, createQuizState, quizScore,
+  answerQuizQuestion, createQuizState, quizAttempted, quizScore,
 } from "../generation";
 
 // Structured renderers for generated study material. Raw JSON
@@ -91,7 +91,7 @@ export function QuizView({ data, onRetry }) {
       </h3>
       {data.questions.map((q, qi) => {
         const picked = state.answers[qi];
-        const attempted = picked !== null;
+        const attempted = quizAttempted(picked);
         return (
           <fieldset key={qi} className="quiz-q">
             <legend>{qi + 1}. {q.question}</legend>

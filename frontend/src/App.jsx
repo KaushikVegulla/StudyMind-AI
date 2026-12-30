@@ -271,6 +271,7 @@ function AppContent() {
     setWsLoaded(false);
     setWsError("");
     setAddOpen(false);
+    setManageOpen(false);
     setSessionTick((t) => t + 1);
   }), []);
 
@@ -333,11 +334,12 @@ function AppContent() {
 
   const handleWorkspaceDeleted = (deletedId) => {
     setManageOpen(false);
-    setWorkspaces((list) => {
-      const next = list.filter((w) => w.id !== deletedId);
-      setActive(next.length ? next[0].id : null);
-      return next;
-    });
+    // Compute outside any state updater: updaters must stay pure
+    // (StrictMode may invoke them twice), so setActive is called
+    // here, never as a side effect inside setWorkspaces.
+    const next = workspaces.filter((w) => w.id !== deletedId);
+    setWorkspaces(next);
+    setActive(next.length ? next[0].id : null);
     setDataTick((t) => t + 1);
   };
 

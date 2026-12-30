@@ -93,12 +93,25 @@ export function normalizeGeneration(kind, r) {
 }
 
 // --- quiz session state (pure) ---
+// Monotonic key for one generation result: bumping it remounts
+// the view, so quiz answers / flashcard position from a previous
+// generation can never render under new questions or cards.
+export function nextGenerationKey(key) {
+  return (Number.isInteger(key) ? key : 0) + 1;
+}
+
+// A missing slot (undefined, e.g. state sized for a shorter
+// previous quiz) is unattempted, exactly like an explicit null.
+export function quizAttempted(picked) {
+  return picked != null;
+}
+
 export function createQuizState(questions) {
   return { answers: Array(questions.length).fill(null) };
 }
 
 export function answerQuizQuestion(state, index, optionIndex) {
-  if (state.answers[index] !== null) return state; // first attempt locks
+  if (quizAttempted(state.answers[index])) return state; // first attempt locks
   const answers = [...state.answers];
   answers[index] = optionIndex;
   return { answers };
@@ -108,7 +121,7 @@ export function quizScore(questions, state) {
   let answered = 0;
   let correct = 0;
   questions.forEach((q, i) => {
-    if (state.answers[i] !== null) {
+    if (quizAttempted(state.answers[i])) {
       answered += 1;
       if (state.answers[i] === q.correctIndex) correct += 1;
     }
