@@ -498,7 +498,8 @@ def generate_text(prompt: str,
 
 
 def generate_answer(question: str, context_chunks: list[dict],
-                    style: str = "standard") -> str | None:
+                    style: str = "standard",
+                    deadline_seconds: float | None = None) -> str | None:
     """Answer a question grounded only in the retrieved chunks.
     ``style`` is one of rag.ANSWER_STYLES and only changes the prompt's
     style instruction; grounding and citations are unchanged."""
@@ -506,4 +507,5 @@ def generate_answer(question: str, context_chunks: list[dict],
 
     if configured_provider() is None:
         return None
-    return generate_text(build_prompt(question, context_chunks, style=style))
+    return generate_text(build_prompt(question, context_chunks, style=style),
+                         deadline_seconds=deadline_seconds)

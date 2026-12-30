@@ -267,7 +267,7 @@ def test_generate_answer_passes_style_to_prompt(monkeypatch):
     monkeypatch.setenv("GEMINI_API_KEY", "test-key-not-real")
     seen = {}
 
-    def fake_generate(prompt):
+    def fake_generate(prompt, **kwargs):
         seen["p"] = prompt
         return "ok"
 
