@@ -39,17 +39,34 @@ function weekdayLetter(value) {
 function ExamDateControl({ workspace, onUpdated }) {
   const [value, setValue] = useState(workspace?.exam_date || "");
   const [failed, setFailed] = useState("");
+  const [saveState, setSaveState] = useState(""); // "", "saving", "saved"
 
-  useEffect(() => { setValue(workspace?.exam_date || ""); setFailed(""); },
-            [workspace?.id, workspace?.exam_date]);
+  // Reset only when a different subject is shown. The exam_date
+  // itself changing is usually our own save landing via
+  // onUpdated — resetting saveState there wiped the "Saved"
+  // indicator the moment it appeared.
+  useEffect(() => {
+    setValue(workspace?.exam_date || ""); setFailed("");
+    setSaveState("");
+    // eslint-disable-next-line react-hooks/exhaustive-deps
+  }, [workspace?.id]);
+
+  // Keep the input in sync with the stored date (own save, or a
+  // reload) without touching the Saved indicator.
+  useEffect(() => {
+    setValue(workspace?.exam_date || "");
+  }, [workspace?.exam_date]);
 
   if (!workspace) return null;
 
   const save = (examDate) => {
+    setSaveState("saving");
     updateWorkspace(workspace.id, { exam_date: examDate })
-      .then((ws) => { setFailed(""); onUpdated?.(ws); })
-      .catch((e) => setFailed(
-        readableErrorMessage(e, "Could not save the exam date")));
+      .then((ws) => { setFailed(""); setSaveState("saved"); onUpdated?.(ws); })
+      .catch((e) => {
+        setSaveState("");
+        setFailed(readableErrorMessage(e, "Could not save the exam date"));
+      });
   };
 
   return (
@@ -60,13 +77,21 @@ function ExamDateControl({ workspace, onUpdated }) {
           type="date"
           aria-label={`Exam date for ${workspace.name}`}
           value={value}
-          onChange={(e) => { setValue(e.target.value); if (e.target.value) save(e.target.value); }}
+          onChange={(e) => { setValue(e.target.value); setSaveState(""); if (e.target.value) save(e.target.value); }}
         />
         {workspace.exam_date && (
-          <button type="button" onClick={() => { setValue(""); save(null); }}>Clear</button>
+          <button type="button" onClick={() => { setValue(""); setSaveState(""); save(null); }}>Clear</button>
         )}
       </div>
-      {failed && <p className="mode">{failed}</p>}
+      {saveState === "saving" && <p className="mode" role="status">Saving…</p>}
+      {saveState === "saved" && !failed && (
+        <p className="mode" role="status">
+          {workspace.exam_date
+            ? `Saved — exam date is ${formatExamDate(workspace.exam_date)}.`
+            : "Saved — exam date cleared."}
+        </p>
+      )}
+      {failed && <p className="account-error" role="alert">{failed}</p>}
     </div>
   );
 }

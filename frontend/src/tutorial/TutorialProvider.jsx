@@ -23,12 +23,14 @@ export function useTutorial() {
 
 // Replay control for the account popover / header. Closes the
 // popover first (via onStart) so it never covers the spotlight.
-export function TutorialReplayButton({ onStart }) {
+export function TutorialReplayButton({ onStart, disabled = false }) {
   const { startTutorial } = useTutorial();
   return (
     <button
       type="button"
       className="text-link tutorial-replay"
+      disabled={disabled}
+      title={disabled ? "Available once your subjects load" : undefined}
       onClick={() => {
         onStart?.();
         startTutorial();

@@ -7,6 +7,8 @@ import {
   processingMessage, readyMessage, reconcileDocuments,
 } from "../documents";
 import SubjectChips from "./SubjectChips";
+import GenerationView from "./GenerationViews";
+import { nextGenerationKey, normalizeGeneration } from "../generation";
 
 const GRADE_BUTTONS = [
   { label: "Again", grade: 1 },
@@ -49,7 +51,11 @@ export default function GeneratePanel({
   workspaceId, workspaces, active, onSelect, onDataChanged,
   subjectsLoading,
 }) {
-  const [out, setOut] = useState("");
+  const [gen, setGen] = useState(null);
+  // Monotonic per generation result; used as GenerationView's
+  // key so each new quiz/flashcard set mounts with fresh
+  // answer/position state instead of inheriting the last one.
+  const [genKey, setGenKey] = useState(0);
   const [msg, setMsg] = useState("");
   const [due, setDue] = useState(null);
   const [flipped, setFlipped] = useState(false);
@@ -101,6 +107,13 @@ export default function GeneratePanel({
     docsRef.current = next;
     setDocs(next);
   }
+
+  // Subject switch: no generation/review/mind-map/audio state
+  // from the previous subject may render under the new one.
+  useEffect(() => {
+    setGen(null); setDue(null); setMindMap(null); setAudio(null);
+    setMsg(""); setLinkUrl(""); setFlipped(false);
+  }, [workspaceId]);
 
   // Never leave the browser voice narrating a workspace the user
   // has navigated away from (or a panel that has unmounted).
@@ -322,19 +335,29 @@ export default function GeneratePanel({
     }
   }
 
-  async function run(kind) {
+  async function run(kind, { force = false } = {}) {
     if (busyAction) return;
+    if (docs !== null && docs.length === 0) {
+      setGen(null);
+      setMsg("Add material to this subject first — there is nothing to generate from yet.");
+      return;
+    }
+    const forWorkspace = workspaceId;
     setBusyAction(kind);
     setMsg("Generating…");
     try {
-      const r = await generate(kind, workspaceId, count);
-      setOut(JSON.stringify(r, null, 2));
+      const r = await generate(kind, forWorkspace, count, { force });
+      if (workspaceRef.current !== forWorkspace) return;
+      setGen(normalizeGeneration(kind, r));
+      setGenKey((k) => nextGenerationKey(k));
+      setMindMap(null); setAudio(null); setDue(null);
       setMsg("");
       if (kind === "flashcards") onDataChanged?.();
     } catch (e) {
+      if (workspaceRef.current !== forWorkspace) return;
       // Clear stale output so an old result never looks like the
       // answer to the action that just failed.
-      setOut("");
+      setGen(null);
       setMsg(readableErrorMessage(e, "Generation failed"));
     } finally {
       setBusyAction("");
@@ -349,7 +372,7 @@ export default function GeneratePanel({
       const r = await generate("mind-map", workspaceId, count);
       if (r?.mind_map) {
         setMindMap(r);
-        setOut("");
+        setGen(null);
         setMsg("");
       } else {
         setMindMap(null);
@@ -386,7 +409,7 @@ export default function GeneratePanel({
       const r = await generate("audio-overview", workspaceId, count);
       if (r?.script) {
         setAudio(r);
-        setOut("");
+        setGen(null);
         setMsg("");
       } else {
         setAudio(null);
@@ -607,13 +630,17 @@ export default function GeneratePanel({
         — as plain links, not primary buttons. Generated items are saved, so they survive leaving the chat.
       </p>
 
-      {out && <pre className="output">{out}</pre>}
+      <GenerationView
+        key={genKey}
+        data={gen}
+        onRetryQuiz={() => run("quiz", { force: true })}
+      />
       {mindMap && (
         <div className="mindmap">
           {mindMap.mode === "extractive_scaffold" ? (
             <p className="mode">
-              Extractive scaffold — built from the section headings and key
-              sentences in your material, not by the AI model.
+              Built directly from the section headings and key
+              sentences in your material.
             </p>
           ) : (
             <p className="mode">
@@ -621,7 +648,7 @@ export default function GeneratePanel({
               {mindMap.sources?.length
                 ? ` (pages ${mindMap.sources.join(", ")})`
                 : ""}
-              {mindMap.cached ? " · cached" : ""}
+              
             </p>
           )}
           <ul className="mindmap-tree">
@@ -633,9 +660,8 @@ export default function GeneratePanel({
         <div className="audio-overview">
           {audio.mode === "extractive_scaffold" ? (
             <p className="mode">
-              Extractive scaffold — this narration script is cleaned-up text
-              from your material (the stored summary), not written by the AI
-              model.
+              This narration script is cleaned-up text from your
+              material.
             </p>
           ) : (
             <p className="mode">
@@ -643,7 +669,7 @@ export default function GeneratePanel({
               {audio.sources?.length
                 ? ` (pages ${audio.sources.join(", ")})`
                 : ""}
-              {audio.cached ? " · cached" : ""}
+              
             </p>
           )}
           <div className="row">

@@ -1,5 +1,6 @@
 import { useRef, useState } from "react";
 import { askQuestion, generate, readableErrorMessage } from "../api";
+import { visibleCitations } from "../generation";
 import CitationCard from "./CitationCard";
 import SubjectChips from "./SubjectChips";
 
@@ -18,29 +19,35 @@ export default function ChatPanel({
   const [question, setQuestion] = useState("");
   const [style, setStyle] = useState("standard");
   const [hyde, setHyde] = useState(false);
-  const [result, setResult] = useState(null);
+  // Session conversation thread: every question and answer this
+  // sitting, oldest first. Server history is a later wave.
+  const [thread, setThread] = useState([]);
   const [busy, setBusy] = useState(false);
   const [note, setNote] = useState("");
-  const [askError, setAskError] = useState("");
   const [makingCards, setMakingCards] = useState(false);
   const [cardCount, setCardCount] = useState(5);
   const inputRef = useRef(null);
 
   async function submit(e) {
     e.preventDefault();
-    if (!question.trim() || busy) return;
+    const asked = question.trim();
+    if (!asked || busy) return;
     setBusy(true);
     setNote("");
-    setAskError("");
+    setQuestion("");
+    const id = Date.now() + Math.random();
+    setThread((t) => [...t, { id, question: asked, pending: true }]);
     try {
-      setResult(await askQuestion(question, workspaceId, style, hyde));
+      const result = await askQuestion(asked, workspaceId, style, hyde);
+      setThread((t) => t.map((m) => (m.id === id
+        ? { id, question: asked, result } : m)));
     } catch (err) {
-      // Clear the previous answer: a stale result left on screen
-      // would look like the answer to the question that just failed.
-      setResult(null);
-      setAskError(readableErrorMessage(err, "Could not get an answer"));
+      const message = readableErrorMessage(err, "Could not get an answer");
+      setThread((t) => t.map((m) => (m.id === id
+        ? { id, question: asked, error: message } : m)));
     } finally {
       setBusy(false);
+      inputRef.current?.focus();
     }
   }
 
@@ -85,35 +92,42 @@ export default function ChatPanel({
               </button>
             ))}
           </div>
-          {askError && (
-            <p className="account-error" role="alert">{askError}</p>
-          )}
-          {result && (
-            <div className="answer">
-              <p className="answer-text">{result.answer}</p>
-              {result.mode && <p className="mode">mode: {result.mode}</p>}
-              {result.citations?.map((c, i) => <CitationCard key={i} citation={c} />)}
-              <div className="followups">
-                <label>
-                  Cards
-                  <select
-                    value={cardCount}
-                    disabled={makingCards}
-                    onChange={(e) => setCardCount(Number(e.target.value))}
-                    aria-label="Number of flashcards to generate"
-                  >
-                    {[5, 10, 15, 20].map((n) => (
-                      <option key={n} value={n}>{n}</option>
-                    ))}
-                  </select>
-                </label>
-                <button type="button" disabled={makingCards} onClick={makeFlashcards}>
-                  {makingCards ? "Generating…" : "Make flashcards"}
-                </button>
-              </div>
-              {note && <p className="mode">{note}</p>}
+          {thread.map((m) => (
+            <div key={m.id} className="thread-item">
+              <p className="thread-q">{m.question}</p>
+              {m.pending && <p className="mode" role="status">Searching your notes…</p>}
+              {m.error && <p className="account-error" role="alert">{m.error}</p>}
+              {m.result && (
+                <div className="answer">
+                  <p className="answer-text">{m.result.answer}</p>
+                  {visibleCitations(m.result).map((c, i) => (
+                    <CitationCard key={i} citation={c} />
+                  ))}
+                </div>
+              )}
+            </div>
+          ))}
+          {thread.length > 0 && !busy && (
+            <div className="followups">
+              <label>
+                Cards
+                <select
+                  value={cardCount}
+                  disabled={makingCards}
+                  onChange={(e) => setCardCount(Number(e.target.value))}
+                  aria-label="Number of flashcards to generate"
+                >
+                  {[5, 10, 15, 20].map((n) => (
+                    <option key={n} value={n}>{n}</option>
+                  ))}
+                </select>
+              </label>
+              <button type="button" disabled={makingCards} onClick={makeFlashcards}>
+                {makingCards ? "Generating…" : "Make flashcards"}
+              </button>
             </div>
           )}
+          {note && <p className="mode" role="status">{note}</p>}
         </div>
       </div>
       <form className="composer" data-tutorial="ask" onSubmit={submit}>
@@ -144,15 +158,13 @@ export default function ChatPanel({
             </select>
           </label>
           <span aria-hidden="true">·</span>
-          <label title="HyDE: embed a hypothetical answer instead of the raw question for vector search">
+          <label title="Search by meaning as well as keywords">
             <input
               type="checkbox"
               checked={hyde}
               onChange={(e) => setHyde(e.target.checked)}
-            /> HyDE
+            /> Deep search
           </label>
-          <span aria-hidden="true">·</span>
-          <span>Options stay quiet — the action stays loud</span>
         </div>
       </form>
     </div>
