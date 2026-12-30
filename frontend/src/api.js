@@ -247,6 +247,16 @@ export function deleteDocument(documentId) {
   });
 }
 
+// Re-embed a document whose embeddings failed (keyword fallback)
+// or that failed processing, without delete/re-upload. Returns
+// the document in "processing" state; the list polling then
+// watches it settle ready/failed like a large upload.
+export function retryDocumentEmbeddings(documentId) {
+  return apiFetch(
+    `/api/documents/${encodeURIComponent(documentId)}/retry-embeddings`,
+    { method: "POST", fallback: "Embedding retry failed" });
+}
+
 export function addLinkSource(workspaceId, url) {
   return apiFetch("/api/documents/from-link", {
     method: "POST",

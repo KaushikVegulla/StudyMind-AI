@@ -76,8 +76,10 @@ class Repository(Protocol):
     # counts() counts ready documents/chunks only — but
     # list_documents includes every status so the owner can see a
     # document that is still processing or that failed. A document
-    # still "processing" more than 20 minutes after created_at is
-    # marked "failed" (interrupted) when listed: the background job
+    # still "processing" more than 20 minutes after
+    # processing_started_at (falling back to created_at for rows
+    # predating that column) is marked "failed" (interrupted)
+    # when listed: the background job
     # lives in this process, so a restart mid-ingest leaves exactly
     # that stale row behind, and listing is where it is healed.
     def create_document(self, workspace_id: str, filename: str, pages: int,
@@ -86,15 +88,21 @@ class Repository(Protocol):
                         status: str = "ready",
                         error: str | None = None,
                         warning: str | None = None) -> dict: ...
-    # Internal (background ingest job): flip a document's status,
-    # replacing error/warning. Guarded to documents still
-    # "processing": a late-finishing job must never resurrect a
-    # document the stale sweep already marked "failed" (or one
-    # already ready). Returns the updated document, or None when
-    # it no longer exists or is no longer processing.
+    # Flip a document's status, replacing error/warning, guarded
+    # to documents still in expected_status ("processing" for the
+    # background ingest job — a late job must never resurrect a
+    # stale-swept "failed" document; the retry-embeddings claim
+    # passes the status it observed). Returns the updated
+    # document, or None when missing or no longer in that status.
     def update_document_status(self, document_id: str, status: str,
                                error: str | None = None,
-                               warning: str | None = None) -> dict | None: ...
+                               warning: str | None = None,
+                               expected_status: str = "processing"
+                               ) -> dict | None: ...
+    # One document by id, owner-scoped like list_documents (every
+    # status); None when missing or not visible to owner_id.
+    def get_document(self, document_id: str,
+                     owner_id: str | None = None) -> dict | None: ...
     # Internal (background ingest job): every chunk of one document
     # regardless of status/owner — never exposed through the API,
     # which is why it takes no owner_id.

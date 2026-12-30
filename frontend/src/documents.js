@@ -127,3 +127,12 @@ export function docStatusLine(doc) {
   if (doc.warning) line = line ? `${line} · ${doc.warning}` : doc.warning;
   return line;
 }
+
+// A settled document can retry embeddings when it failed, or when
+// it is ready only via keyword fallback (warning says so).
+export function canRetryEmbeddings(doc) {
+  const status = docStatus(doc);
+  if (status === "failed") return true;
+  return status === "ready"
+    && /keyword fallback/i.test(doc?.warning || "");
+}

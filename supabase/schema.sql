@@ -37,6 +37,7 @@ create table if not exists documents (
   status text not null default 'ready',
   error text,
   warning text,
+  processing_started_at timestamptz,
   created_at timestamptz default now()
 );
 
@@ -52,8 +53,14 @@ alter table documents add column if not exists pages_needing_ocr int default 0;
 alter table documents add column if not exists status text not null default 'ready';
 alter table documents add column if not exists error text;
 alter table documents add column if not exists warning text;
+-- When the current processing attempt started (upload or retry).
+-- The stale sweep keys off this, not created_at, so retrying an
+-- old failed document gets a fresh 20-minute window.
+alter table documents add column if not exists processing_started_at timestamptz;
 create index if not exists documents_status_created_idx
   on documents(status, created_at);
+create index if not exists documents_status_processing_idx
+  on documents(status, processing_started_at);
 
 create table if not exists chunks (
   id uuid primary key default gen_random_uuid(),

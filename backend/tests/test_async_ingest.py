@@ -273,9 +273,12 @@ def test_stale_processing_document_is_marked_failed_on_list(async_env):
         [{"page": 1, "index": 0, "text": SMALL_TEXT,
           "embedding": None}],
         status="processing")
-    # Simulate a process restart mid-ingest 21 minutes ago.
+    # Simulate a process restart mid-ingest 21 minutes ago, on a
+    # row predating processing_started_at (sweep falls back to
+    # created_at).
     repo.documents[doc["id"]]["created_at"] = (
         datetime.now(timezone.utc) - timedelta(minutes=21)).isoformat()
+    del repo.documents[doc["id"]]["processing_started_at"]
 
     listed = _list_documents(ws["id"])
     assert listed[0]["status"] == "failed"
@@ -301,7 +304,7 @@ def test_other_owner_cannot_see_pending_document(async_env):
             lambda: TEST_USER_ID
 
 
-def test_gemini_embedder_uses_hundred_chunk_batches(
+def test_gemini_embedder_uses_quota_safe_batches(
         async_env, monkeypatch):
     captured, embed_calls = async_env
     monkeypatch.setattr(embeddings, "active_embedder_name",
@@ -310,8 +313,9 @@ def test_gemini_embedder_uses_hundred_chunk_batches(
     body = _upload(ws["id"], "large.txt", LARGE_TEXT).json()
     assert body["status"] == "processing"
     _run_captured(captured)
-    # 99 searchable chunks: one hosted batch, not seven local ones.
-    assert [len(call) for call in embed_calls] == [99]
+    # 99 searchable chunks in quota-safe 20-text hosted batches:
+    # Gemini meters per text, so 100-text batches 429 on batch 2.
+    assert [len(call) for call in embed_calls] == [20, 20, 20, 20, 19]
     assert _list_documents(ws["id"])[0]["status"] == "ready"
 
 
@@ -350,6 +354,8 @@ def test_late_job_does_not_resurrect_stale_failed_document(async_env):
         status="processing")
     repo.documents[doc["id"]]["created_at"] = (
         datetime.now(timezone.utc) - timedelta(minutes=21)).isoformat()
+    repo.documents[doc["id"]]["processing_started_at"] = (
+        repo.documents[doc["id"]]["created_at"])
     assert _list_documents(ws["id"])[0]["status"] == "failed"
 
     # The supposedly-dead job finally finishes: guarded transition
@@ -385,3 +391,114 @@ def test_background_failure_is_logged_and_status_write_guarded(
     assert "Background ingest failed" in caplog.text
     assert "Could not mark document" in caplog.text
     assert "secret internal detail" in caplog.text  # log only
+
+
+def test_retry_embeddings_recovers_keyword_fallback_document(
+        async_env, monkeypatch):
+    captured, embed_calls = async_env
+    ws = _workspace("Retry Embeddings")
+    body = _upload(ws["id"], "large.txt", LARGE_TEXT).json()
+
+    def quota(texts):
+        raise embeddings.EmbeddingError("quota", 429)
+
+    monkeypatch.setattr(embeddings, "embed_texts", quota)
+    _run_captured(captured)
+    listed = _list_documents(ws["id"])
+    assert listed[0]["status"] == "ready"
+    assert "rate limit" in listed[0]["warning"]
+    assert "keyword fallback" in listed[0]["warning"]
+
+    # Another owner cannot see or retry it.
+    app.dependency_overrides[current_user_id] = lambda: OTHER_USER_ID
+    try:
+        r = client.post(
+            f"/api/documents/{body['id']}/retry-embeddings")
+        assert r.status_code == 404
+    finally:
+        app.dependency_overrides[current_user_id] = \
+            lambda: TEST_USER_ID
+
+    def fake_embed_texts(texts):
+        embed_calls.append(list(texts))
+        return [[1.0] + [0.0] * 383 for _ in texts]
+
+    monkeypatch.setattr(embeddings, "embed_texts", fake_embed_texts)
+    r = client.post(f"/api/documents/{body['id']}/retry-embeddings")
+    assert r.status_code == 200
+    assert r.json()["status"] == "processing"
+    # Second retry while processing is a clean conflict.
+    r = client.post(f"/api/documents/{body['id']}/retry-embeddings")
+    assert r.status_code == 409
+
+    _run_captured(captured)
+    listed = _list_documents(ws["id"])
+    assert listed[0]["status"] == "ready"
+    assert not listed[0]["warning"]
+    stored = get_repository().get_document_chunks(body["id"])
+    searchable = [c for c in stored if c.get("parent_id")]
+    assert searchable and all(c["embedding"] for c in searchable)
+    # Already embedded: nothing to retry.
+    r = client.post(f"/api/documents/{body['id']}/retry-embeddings")
+    assert r.status_code == 409
+
+
+def test_retry_of_stale_failed_document_gets_fresh_window(
+        async_env):
+    # Regression: the stale sweep used to key off created_at, so
+    # retrying a document created >20 minutes ago flipped it to
+    # processing and the very next listing swept it straight back
+    # to failed before the background job could run.
+    captured, _ = async_env
+    ws = _workspace("Retry Stale Failed")
+    repo = get_repository()
+    doc = repo.create_document(
+        ws["id"], "stuck.txt", 1,
+        [{"page": 1, "index": 0, "text": SMALL_TEXT,
+          "embedding": None}],
+        status="processing")
+    old = (datetime.now(timezone.utc)
+           - timedelta(minutes=21)).isoformat()
+    repo.documents[doc["id"]]["created_at"] = old
+    repo.documents[doc["id"]]["processing_started_at"] = old
+    assert _list_documents(ws["id"])[0]["status"] == "failed"
+
+    r = client.post(f"/api/documents/{doc['id']}/retry-embeddings")
+    assert r.status_code == 200
+    assert r.json()["status"] == "processing"
+    assert r.json()["processing_started_at"] > old
+    # Listing (which runs the stale sweep) must not re-fail it:
+    # the attempt clock restarted at the retry claim.
+    assert _list_documents(ws["id"])[0]["status"] == "processing"
+
+    _run_captured(captured)
+    assert _list_documents(ws["id"])[0]["status"] == "ready"
+
+
+def test_runtime_error_clears_prior_run_partial_embeddings(
+        async_env, monkeypatch):
+    # A crashed earlier run persisted embeddings for some chunks;
+    # this attempt fails on its first batch, so clearing only
+    # ids embedded in THIS attempt would leave the document
+    # half-embedded under a ready/keyword-fallback status.
+    captured, _ = async_env
+    ws = _workspace("Async Prior Partial")
+    body = _upload(ws["id"], "large.txt", LARGE_TEXT).json()
+    repo = get_repository()
+    stored = repo.get_document_chunks(body["id"])
+    searchable = [c for c in stored if c.get("parent_id")]
+    assert len(searchable) > 10
+    repo.set_chunk_embeddings(
+        [(c["id"], [1.0] + [0.0] * 383) for c in searchable[:10]])
+
+    def boom(texts):
+        raise RuntimeError("embeddings went away immediately")
+
+    monkeypatch.setattr(embeddings, "embed_texts", boom)
+    _run_captured(captured)
+
+    listed = _list_documents(ws["id"])
+    assert listed[0]["status"] == "ready"
+    assert "keyword fallback" in listed[0]["warning"]
+    stored = repo.get_document_chunks(body["id"])
+    assert all(c["embedding"] is None for c in stored)
