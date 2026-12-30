@@ -173,7 +173,8 @@ def _rrf_fuse(pools: list[list[dict]]) -> list[dict]:
     return ordered
 
 
-def _hypothetical_answer(question: str) -> str | None:
+def _hypothetical_answer(question: str,
+                         deadline_seconds: float | None = 15.0) -> str | None:
     """HyDE: ask the LLM for a short hypothetical answer to embed.
     None when no LLM is configured or anything goes wrong — HyDE must
     never break retrieval."""
@@ -186,7 +187,8 @@ def _hypothetical_answer(question: str) -> str | None:
             "Write a short, factual paragraph that could answer this "
             "question in a student's course notes. Do not say you are "
             "guessing; just write the paragraph.\n\n"
-            f"Question: {question}")
+            f"Question: {question}",
+            deadline_seconds=deadline_seconds)
         return text.strip() if text and text.strip() else None
     except Exception:
         return None
@@ -195,7 +197,8 @@ def _hypothetical_answer(question: str) -> str | None:
 def retrieve(question: str, workspace_id: str | None, repo,
              top_k: int = 4, pool_size: int = POOL_SIZE,
              hyde: bool = False,
-             owner_id: str | None = None) -> tuple[list[dict], str]:
+             owner_id: str | None = None,
+             hyde_deadline_seconds: float | None = 15.0) -> tuple[list[dict], str]:
     """Return (chunks, mode). An empty list means: refuse, do not
     answer. Mode is 'hybrid', 'vector' or 'keyword'.
 
@@ -211,7 +214,8 @@ def retrieve(question: str, workspace_id: str | None, repo,
         try:
             query_text = question
             if hyde:
-                hypothetical = _hypothetical_answer(question)
+                hypothetical = _hypothetical_answer(
+                    question, deadline_seconds=hyde_deadline_seconds)
                 if hypothetical:
                     query_text = hypothetical
             query_embedding = embeddings.embed_query(query_text)

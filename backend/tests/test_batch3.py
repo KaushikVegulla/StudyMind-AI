@@ -236,7 +236,7 @@ def test_hyde_embeds_the_hypothetical_answer(monkeypatch):
     _patch_vector_search(monkeypatch, seen)
     monkeypatch.setattr(llm, "configured_provider", lambda: "gemini")
     monkeypatch.setattr(llm, "generate_text",
-                        lambda prompt: "A hypothetical explanation of the device")
+                        lambda prompt, **kwargs: "A hypothetical explanation of the device")
     chunks, _mode = rag.retrieve("how does it work",
                                  ws["id"], repo, hyde=True, owner_id=TEST_USER_ID)
     assert seen and "hypothetical" in seen[0]
@@ -249,7 +249,7 @@ def test_hyde_off_embeds_the_raw_question(monkeypatch):
     _patch_vector_search(monkeypatch, seen)
     monkeypatch.setattr(llm, "configured_provider", lambda: "gemini")
     monkeypatch.setattr(llm, "generate_text",
-                        lambda prompt: "A hypothetical explanation")
+                        lambda prompt, **kwargs: "A hypothetical explanation")
     chunks, _mode = rag.retrieve("how does it work",
                                  ws["id"], repo, hyde=False, owner_id=TEST_USER_ID)
     assert seen == ["how does it work"]
@@ -262,7 +262,7 @@ def test_hyde_failure_falls_back_to_normal_retrieval(monkeypatch):
     _patch_vector_search(monkeypatch, seen)
     monkeypatch.setattr(llm, "configured_provider", lambda: "gemini")
 
-    def boom(prompt):
+    def boom(prompt, **kwargs):
         raise RuntimeError("provider down")
 
     monkeypatch.setattr(llm, "generate_text", boom)

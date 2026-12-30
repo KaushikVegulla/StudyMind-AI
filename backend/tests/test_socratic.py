@@ -63,7 +63,7 @@ def test_generate_answer_passes_socratic_style(monkeypatch):
     monkeypatch.setenv("GEMINI_API_KEY", "test-key-not-real")
     seen = {}
 
-    def fake_generate(prompt):
+    def fake_generate(prompt, **kwargs):
         seen["p"] = prompt
         return "Think about the order items leave. What comes out first?"
 
@@ -79,7 +79,7 @@ def test_chat_accepts_socratic_and_returns_citations(monkeypatch):
     monkeypatch.setenv("GEMINI_API_KEY", "test-key-not-real")
     monkeypatch.setattr(
         llm, "generate_text",
-        lambda prompt: "Hint: look at which end items leave from [S1]. "
+        lambda prompt, **kwargs: "Hint: look at which end items leave from [S1]. "
                        "Which item do you think comes out first?")
     _repo, ws, _doc = _workspace_with_doc()
     resp = client.post("/api/chat/ask",
