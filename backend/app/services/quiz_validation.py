@@ -98,8 +98,14 @@ def normalise_mcq(item: dict) -> dict:
         idx = item["correct_index"]
     else:
         idx = [o.strip() for o in item["options"]].index(item["answer"].strip())
+    explanation = item.get("explanation")
     return {"question": item["question"].strip(), "options": options,
-            "answer": options[idx], "correct_index": idx}
+            "answer": options[idx], "correct_index": idx,
+            # Explanation is surfaced after an attempt; a missing or
+            # malformed one never rejects an otherwise valid item
+            # (that would burn another LLM call for polish).
+            "explanation": explanation.strip()[:500]
+            if isinstance(explanation, str) else ""}
 
 
 def validate_quiz(items, source_texts: list[str]) -> tuple[list[dict], list[dict]]:

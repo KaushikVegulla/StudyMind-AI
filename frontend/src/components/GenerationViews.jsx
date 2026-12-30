@@ -2,6 +2,7 @@ import { useState } from "react";
 import {
   answerQuizQuestion, createQuizState, quizAttempted, quizScore,
 } from "../generation";
+import MarkdownText, { MarkdownInline } from "./MarkdownText";
 
 // Structured renderers for generated study material. Raw JSON
 // never reaches the screen; every shape was normalized in
@@ -15,7 +16,7 @@ export function SummaryView({ data }) {
   return (
     <div className="gen-view" aria-label="Summary">
       <h3 className="gen-title">Summary</h3>
-      {data.paragraphs.map((p, i) => <p key={i} className="gen-text">{p}</p>)}
+      <MarkdownText text={data.text} />
       {data.sources.length > 0 && (
         <p className="mode">From pages {data.sources.join(", ")} of your material.</p>
       )}
@@ -56,7 +57,7 @@ export function FlashcardsView({ data }) {
         aria-label={flipped ? "Answer shown. Activate to see the question" : "Question shown. Activate to reveal the answer"}
         onClick={() => setFlipped(!flipped)}
       >
-        <p>{flipped ? card.back : card.front}</p>
+        <MarkdownText text={flipped ? card.back : card.front} />
         <p className="mode">{flipped ? "Tap to see the question" : "Tap to reveal the answer"}</p>
       </button>
       <div className="row gen-nav">
@@ -87,14 +88,14 @@ export function QuizView({ data, onRetry }) {
   return (
     <div className="gen-view" aria-label="Quiz">
       <h3 className="gen-title">
-        Quiz <span className="mode">· {score.answered} of {score.total} answered</span>
+        Quiz <span className="mode">· {score.correct} correct of {score.answered} answered ({score.total} questions)</span>
       </h3>
       {data.questions.map((q, qi) => {
         const picked = state.answers[qi];
         const attempted = quizAttempted(picked);
         return (
           <fieldset key={qi} className="quiz-q">
-            <legend>{qi + 1}. {q.question}</legend>
+            <legend>{qi + 1}. <MarkdownInline text={q.question} /></legend>
             {q.options.map((option, oi) => {
               const isCorrect = oi === q.correctIndex;
               const isPicked = oi === picked;
@@ -110,7 +111,7 @@ export function QuizView({ data, onRetry }) {
                   disabled={attempted}
                   onClick={() => setState((s) => answerQuizQuestion(s, qi, oi))}
                 >
-                  {option}
+                  <MarkdownInline text={option} />
                   {attempted && isCorrect ? " ✓" : attempted && isPicked ? " ✗" : ""}
                 </button>
               );
@@ -120,8 +121,10 @@ export function QuizView({ data, onRetry }) {
                 {picked === q.correctIndex
                   ? "Correct."
                   : `Not quite — the correct answer is “${q.options[q.correctIndex]}”.`}
-                {q.explanation ? ` ${q.explanation}` : ""}
               </p>
+            )}
+            {attempted && q.explanation && (
+              <MarkdownText text={q.explanation} className="mode gen-explanation" />
             )}
           </fieldset>
         );

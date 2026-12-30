@@ -57,7 +57,7 @@ def _workspace_with_doc(sections=("Stack basics",)):
 
 def _mock_llm(monkeypatch, reply):
     monkeypatch.setenv("GEMINI_API_KEY", "test-key-not-real")
-    monkeypatch.setattr(llm, "generate_text", lambda prompt: reply)
+    monkeypatch.setattr(llm, "generate_text", lambda prompt, **kwargs: reply)
 
 
 GOOD_TREE = ('{"title": "Stacks", "children": ['
@@ -175,7 +175,7 @@ def test_mind_map_empty_workspace_is_an_honest_400():
 def test_mind_map_is_cached_like_its_siblings(monkeypatch):
     calls = {"n": 0}
 
-    def counting_generate(prompt):
+    def counting_generate(prompt, **kwargs):
         calls["n"] += 1
         return GOOD_TREE
 

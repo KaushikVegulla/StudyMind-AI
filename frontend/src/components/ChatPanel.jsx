@@ -2,6 +2,7 @@ import { useRef, useState } from "react";
 import { askQuestion, generate, readableErrorMessage } from "../api";
 import { visibleCitations } from "../generation";
 import CitationCard from "./CitationCard";
+import MarkdownText from "./MarkdownText";
 import SubjectChips from "./SubjectChips";
 
 // Suggested prompts are generic templates filled with the subject
@@ -99,7 +100,7 @@ export default function ChatPanel({
               {m.error && <p className="account-error" role="alert">{m.error}</p>}
               {m.result && (
                 <div className="answer">
-                  <p className="answer-text">{m.result.answer}</p>
+                  <MarkdownText text={m.result.answer} className="answer-text" />
                   {visibleCitations(m.result).map((c, i) => (
                     <CitationCard key={i} citation={c} />
                   ))}
