@@ -9,7 +9,12 @@ Data shapes are plain dicts, matching the API responses:
               "exam_date" ("YYYY-MM-DD" | None — the optional exam
               date for the light planner, Batch 4 Runner-up 5)}
 - document:  {"id", "workspace_id", "filename", "pages", "chunk_count",
-              "extractor", "pages_needing_ocr"}
+              "extractor", "pages_needing_ocr",
+              "status" ("processing" | "ready" | "failed" — rows from
+              before async ingestion are "ready"),
+              "error" (readable failure message | None),
+              "warning" (readable non-fatal warning | None),
+              "created_at" (ISO timestamp | None)}
 - chunk:     {"id", "document_id", "workspace_id", "filename",
               "page", "index", "text", "section",
               "embedding" (list[float] | None),
@@ -63,10 +68,37 @@ class Repository(Protocol):
     def delete_workspace(self, workspace_id: str,
                          owner_id: str | None = None) -> bool: ...
 
-    # documents and chunks
+    # documents and chunks. Async ingestion: a large document is
+    # created with status="processing" and its chunks stored
+    # unembedded; a background job embeds them and flips the status
+    # to "ready" (or "failed" with a readable error). Pending/failed
+    # chunks are invisible to list_chunks and both searches, and
+    # counts() counts ready documents/chunks only — but
+    # list_documents includes every status so the owner can see a
+    # document that is still processing or that failed. A document
+    # still "processing" more than 20 minutes after created_at is
+    # marked "failed" (interrupted) when listed: the background job
+    # lives in this process, so a restart mid-ingest leaves exactly
+    # that stale row behind, and listing is where it is healed.
     def create_document(self, workspace_id: str, filename: str, pages: int,
                         chunks: list[dict], extractor: str = "pypdf",
-                        pages_needing_ocr: int = 0) -> dict: ...
+                        pages_needing_ocr: int = 0,
+                        status: str = "ready",
+                        error: str | None = None,
+                        warning: str | None = None) -> dict: ...
+    # Internal (background ingest job): flip a document's status,
+    # replacing error/warning. Returns the updated document, or
+    # None when it no longer exists (deleted while processing).
+    def update_document_status(self, document_id: str, status: str,
+                               error: str | None = None,
+                               warning: str | None = None) -> dict | None: ...
+    # Internal (background ingest job): every chunk of one document
+    # regardless of status/owner — never exposed through the API,
+    # which is why it takes no owner_id.
+    def get_document_chunks(self, document_id: str) -> list[dict]: ...
+    # Internal (background ingest job): store embeddings for
+    # (chunk_id, vector) pairs, one batch at a time.
+    def set_chunk_embeddings(self, pairs: list[tuple]) -> None: ...
     def list_documents(self, workspace_id: str | None = None,
                        owner_id: str | None = None) -> list[dict]: ...
     # Deletes the document and everything generated from it (chunks,

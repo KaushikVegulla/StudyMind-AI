@@ -415,6 +415,10 @@ input::placeholder { color: var(--muted); opacity: 1; }
 .mat-meta { flex: 1; min-width: 0; }
 .mat-meta b { font-size: 13.5px; display: block; overflow-wrap: anywhere; }
 .mat-meta span { font-size: 12px; color: var(--muted); }
+/* Async ingestion states in the material list. */
+.mat-meta span.doc-status-processing { color: var(--accent); font-weight: 600; }
+.mat-item.is-failed { border-color: var(--danger); }
+.mat-meta span.doc-status-failed { color: var(--danger); }
 .doc-delete {
   min-height: 48px;
   min-width: 48px;

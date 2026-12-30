@@ -36,17 +36,35 @@ def test_chunk_records_section_and_context_prefix():
 
 # -- embeddings ---------------------------------------------------------------
 
-def test_bge_model_and_query_prefix():
+def test_bge_model_and_query_prefix(monkeypatch):
     assert embeddings.MODEL_NAME == "BAAI/bge-small-en-v1.5"
     assert embeddings.EMBEDDING_DIM == 384
+    # The bge instruction prefix applies on the local runtimes
+    # (Gemini uses its RETRIEVAL_QUERY task type instead — see
+    # test_gemini_embeddings.py).
+    import types
     seen = {}
-    original = embeddings.embed_texts
+
+    class FakeFastEmbed:
+        def __init__(self, model_name=None, threads=None):
+            pass
+
+        def embed(self, texts):
+            seen["texts"] = list(texts)
+            return [[0.1] * 384 for _ in texts]
+
+    fe = types.ModuleType("fastembed")
+    fe.TextEmbedding = FakeFastEmbed
+    monkeypatch.setitem(sys.modules, "fastembed", fe)
+    monkeypatch.delenv("EMBEDDINGS_BACKEND", raising=False)
+    monkeypatch.delenv("GEMINI_API_KEY", raising=False)
+    embeddings._models.clear()
+    embeddings._load_failed.clear()
     try:
-        embeddings.embed_texts = lambda texts: (
-            seen.setdefault("texts", texts), [[0.1] * 384])[1]
         embeddings.embed_query("what is a stack?")
     finally:
-        embeddings.embed_texts = original
+        embeddings._models.clear()
+        embeddings._load_failed.clear()
     assert seen["texts"] == [
         "Represent this sentence for searching relevant passages: "
         "what is a stack?"]

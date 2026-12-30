@@ -32,12 +32,26 @@ create table if not exists documents (
   pages int not null default 0,
   extractor text not null default 'pypdf',
   pages_needing_ocr int not null default 0,
+  status text not null default 'ready',
+  error text,
+  warning text,
   created_at timestamptz default now()
 );
 
 -- For projects created before the extractor columns existed.
 alter table documents add column if not exists extractor text default 'pypdf';
 alter table documents add column if not exists pages_needing_ocr int default 0;
+
+-- Async ingestion: large documents are stored with status
+-- 'processing' while a background job embeds their chunks, then
+-- flip to 'ready' (or 'failed' with a readable error; a non-fatal
+-- problem such as keyword-only search lands in warning). Existing
+-- rows default to 'ready' — they were ingested synchronously.
+alter table documents add column if not exists status text not null default 'ready';
+alter table documents add column if not exists error text;
+alter table documents add column if not exists warning text;
+create index if not exists documents_status_created_idx
+  on documents(status, created_at);
 
 create table if not exists chunks (
   id uuid primary key default gen_random_uuid(),
@@ -153,6 +167,7 @@ as $$
   from chunks c
   join documents d on d.id = c.document_id
   where c.embedding is not null
+    and coalesce(d.status, 'ready') = 'ready'
     and (match_workspace is null or c.workspace_id = match_workspace)
   order by c.embedding <=> query_embedding
   limit match_count;

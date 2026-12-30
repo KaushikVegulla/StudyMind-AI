@@ -82,35 +82,65 @@ def keyword_score(question_terms: set[str], text: str) -> int:
     return len(question_terms & words)
 
 
+def _searchable_hits(hits: list[dict],
+                     all_chunks: list[dict]) -> list[dict]:
+    """Drop parent chunks that have children (the children
+    represent them in search)."""
+    parents_with_children = {c.get("parent_id") for c in all_chunks
+                             if c.get("parent_id")}
+    if not parents_with_children:
+        return hits
+    return [h for h in hits
+            if h.get("parent_id")
+            or h.get("id") not in parents_with_children]
+
+
 def _keyword_ranked(question: str, workspace_id: str | None, repo,
                     pool: int,
                     owner_id: str | None = None) -> list[dict]:
     """Keyword pool: use the repository keyword search when it has one
-    (Postgres tsvector), else rank the workspace chunks in Python."""
+    (Postgres tsvector), else rank the workspace chunks in Python.
+
+    With parent-child retrieval on, the pool must contain searchable
+    chunks (children, plus parents without children): a large
+    document's parents match every keyword and can fill the whole
+    repository pool, leaving nothing once parents are filtered out
+    — keyword fallback then finds nothing in a document that is
+    plainly there. So parent hits are dropped here and the pool is
+    topped up by ranking the searchable chunks in Python."""
+    hits: list[dict] = []
     search = getattr(repo, "search_by_keyword", None)
     if callable(search):
         try:
             hits = search(question, workspace_id, top_k=pool,
                           owner_id=owner_id)
-            if hits:
-                return hits
         except Exception:
-            pass
+            hits = []
+    if hits and not parent_child_enabled():
+        return hits
+    all_chunks = repo.list_chunks(workspace_id, owner_id=owner_id)
+    if hits:
+        hits = _searchable_hits(hits, all_chunks)
+        if len(hits) >= pool:
+            return hits[:pool]
     terms = _terms(question)
-    candidates = repo.list_chunks(workspace_id, owner_id=owner_id)
+    candidates = (searchable_only(all_chunks)
+                  if parent_child_enabled() else all_chunks)
     ranked = sorted(candidates,
                     key=lambda c: keyword_score(terms, c["text"]),
                     reverse=True)
-    hits = []
+    seen = {h.get("id") for h in hits}
     for chunk in ranked:
+        if len(hits) >= pool:
+            break
         score = keyword_score(terms, chunk["text"])
         if score <= 0:
             break
+        if chunk.get("id") in seen:
+            continue
         chunk = dict(chunk)
         chunk["keyword_score"] = score
         hits.append(chunk)
-        if len(hits) >= pool:
-            break
     return hits
 
 
@@ -193,14 +223,8 @@ def retrieve(question: str, workspace_id: str | None, repo,
 
     if parent_child_enabled():
         all_chunks = repo.list_chunks(workspace_id, owner_id=owner_id)
-        parents_with_children = {c.get("parent_id") for c in all_chunks
-                                 if c.get("parent_id")}
-        if parents_with_children:
-            def _is_searchable(chunk: dict) -> bool:
-                return bool(chunk.get("parent_id")) or \
-                    chunk.get("id") not in parents_with_children
-            vector_hits = [h for h in vector_hits if _is_searchable(h)]
-            keyword_hits = [h for h in keyword_hits if _is_searchable(h)]
+        vector_hits = _searchable_hits(vector_hits, all_chunks)
+        keyword_hits = _searchable_hits(keyword_hits, all_chunks)
 
     # Refusal threshold: weak vector matches with no keyword support
     # are not evidence. Drop them before fusion.

@@ -54,6 +54,7 @@ async function apiFetch(path, {
   timeoutMs = TIMEOUT_MS.default,
   fallback = "Request failed",
   responseType = "json",
+  cache,
 } = {}) {
   const headers = await authHeaders(
     json !== undefined ? { "Content-Type": "application/json" } : {});
@@ -62,6 +63,7 @@ async function apiFetch(path, {
     r = await fetchWithTimeout(fetch, `${API}${path}`, {
       method,
       headers,
+      ...(cache ? { cache } : {}),
       body: form !== undefined ? form
         : json !== undefined ? JSON.stringify(json)
         : undefined,
@@ -157,10 +159,27 @@ export function generate(kind, workspaceId, count) {
   });
 }
 
+// App (app-bar exam line / due badge) and the always-mounted
+// ProgressPanel both fetch the overview for the active workspace
+// on the same triggers, so concurrent calls for one workspace
+// share a single in-flight request instead of hitting the
+// backend twice. The entry clears when the request settles, so
+// the next trigger always fetches fresh data.
+const analyticsInFlight = new Map();
+
 export function getAnalytics(workspaceId) {
-  return apiFetch(
+  const key = String(workspaceId);
+  const pending = analyticsInFlight.get(key);
+  if (pending) return pending;
+  const request = apiFetch(
     `/api/analytics/overview?workspace_id=${encodeURIComponent(workspaceId)}`,
     { fallback: "Progress is unavailable right now" });
+  analyticsInFlight.set(key, request);
+  const clear = () => {
+    if (analyticsInFlight.get(key) === request) analyticsInFlight.delete(key);
+  };
+  request.then(clear, clear);
+  return request;
 }
 
 // File downloads go through fetch (not a bare <a href>) so the
@@ -209,7 +228,13 @@ export function exportAudioOverview(workspaceId, count) {
 export function getDocuments(workspaceId) {
   return apiFetch(
     `/api/documents?workspace_id=${encodeURIComponent(workspaceId)}`,
-    { fallback: "Could not load your documents" });
+    {
+      fallback: "Could not load your documents",
+      // The list is polled while a document processes and must
+      // reflect a just-finished upload at once; never serve it
+      // from the HTTP cache.
+      cache: "no-store",
+    });
 }
 
 // Deletes one document; the backend removes its chunks and

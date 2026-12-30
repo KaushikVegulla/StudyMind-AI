@@ -63,6 +63,8 @@ def fake_runtimes(monkeypatch):
     monkeypatch.setitem(sys.modules, "fastembed", fe)
     monkeypatch.setitem(sys.modules, "sentence_transformers", st)
     monkeypatch.delenv("EMBEDDINGS_BACKEND", raising=False)
+    # No Gemini key: the auto chain must reach the local runtimes.
+    monkeypatch.delenv("GEMINI_API_KEY", raising=False)
     yield fe, st
     embeddings._models.clear()
     embeddings._load_failed.clear()

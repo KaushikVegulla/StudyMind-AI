@@ -1,5 +1,10 @@
-import { useCallback, useEffect, useState } from "react";
+import { useCallback, useEffect, useRef, useState } from "react";
 import { addLinkSource, deleteDocument, exportAudioOverview, exportFlashcards, exportStudyPack, generate, getDocuments, getDueFlashcards, readableErrorMessage, reviewFlashcard, uploadPdf } from "../api";
+import {
+  POLL_INTERVAL_MS, POLL_MAX_MS, docStatus, docStatusLine, failedMessage,
+  findStatusTransitions, hasProcessingDocuments, mergeDocument,
+  processingMessage, readyMessage, reconcileDocuments,
+} from "../documents";
 import SubjectChips from "./SubjectChips";
 
 const GRADE_BUTTONS = [
@@ -63,6 +68,35 @@ export default function GeneratePanel({
   // Label of the generate/review/export action in flight, so its
   // controls disable instead of firing parallel LLM calls.
   const [busyAction, setBusyAction] = useState("");
+  // Bumped when a new document starts processing, so polling
+  // (re)starts with a fresh time budget even if an earlier
+  // document already exhausted one.
+  const [pollNonce, setPollNonce] = useState(0);
+
+  // Latest-value refs for async completions: which workspace is
+  // on screen now, the list currently shown (for transition
+  // detection), and ids of just-ingested documents a stale GET
+  // must not drop from the list.
+  const workspaceRef = useRef(workspaceId);
+  workspaceRef.current = workspaceId;
+  const docsRef = useRef(null);
+  const preserveIdsRef = useRef(new Set());
+  // Sequence guard for document-list requests (loadDocs and
+  // polling share it): only the latest issued request may apply
+  // its result, so a slow earlier GET can never overwrite a
+  // newer list — the race behind the stale material list.
+  const docsSeqRef = useRef(0);
+  // The parent does not memoize onDataChanged; reading it through
+  // a ref keeps loadDocs stable across parent re-renders, so the
+  // workspace-load effect below does not refire (and blank the
+  // list) on every render.
+  const onDataChangedRef = useRef(onDataChanged);
+  onDataChangedRef.current = onDataChanged;
+
+  function showDocs(next) {
+    docsRef.current = next;
+    setDocs(next);
+  }
 
   // Never leave the browser voice narrating a workspace the user
   // has navigated away from (or a panel that has unmounted).
@@ -70,37 +104,133 @@ export default function GeneratePanel({
     return () => window.speechSynthesis?.cancel();
   }, [workspaceId]);
 
+  // Apply a server list for `forWorkspace`, ignoring responses
+  // that arrive after the user switched workspace. With
+  // announce, processing -> ready/failed transitions update the
+  // msg line (and refresh dependent data when one becomes ready).
+  const applyServerDocs = useCallback((forWorkspace, serverDocs, { announce = false, seq } = {}) => {
+    if (workspaceRef.current !== forWorkspace) return;
+    if (seq !== undefined && seq !== docsSeqRef.current) return;
+    const prev = docsRef.current;
+    const next = reconcileDocuments(serverDocs, prev, preserveIdsRef.current);
+    // Once the server list itself shows a preserved document,
+    // it no longer needs preserving.
+    for (const d of Array.isArray(serverDocs) ? serverDocs : []) {
+      if (d?.id != null) preserveIdsRef.current.delete(String(d.id));
+    }
+    showDocs(next);
+    setDocsError("");
+    if (!announce) return;
+    const transitions = findStatusTransitions(prev, next);
+    if (!transitions.length) return;
+    setMsg(transitions
+      .map((t) => (t.to === "ready" ? readyMessage(t.doc) : failedMessage(t.doc)))
+      .join(" "));
+    if (transitions.some((t) => t.to === "ready")) onDataChangedRef.current?.();
+  }, []);
+
   const loadDocs = useCallback(() => {
     if (!workspaceId) return;
-    getDocuments(workspaceId)
-      .then((d) => { setDocs(Array.isArray(d) ? d : []); setDocsError(""); })
+    const forWorkspace = workspaceId;
+    const seq = ++docsSeqRef.current;
+    getDocuments(forWorkspace)
+      .then((d) => applyServerDocs(
+        forWorkspace, Array.isArray(d) ? d : [], { announce: true, seq }))
       .catch((e) => {
+        if (workspaceRef.current !== forWorkspace || seq !== docsSeqRef.current) return;
         // Keep any list already on screen; only the first load
         // settles to an empty list plus the error.
-        setDocs((prev) => prev ?? []);
+        if (docsRef.current === null) showDocs([]);
         setDocsError(readableErrorMessage(e, "Could not load your documents"));
       });
-  }, [workspaceId]);
+  }, [workspaceId, applyServerDocs]);
 
-  useEffect(() => { setDocs(null); setDocsError(""); loadDocs(); }, [loadDocs]);
+  useEffect(() => {
+    preserveIdsRef.current = new Set();
+    showDocs(null);
+    setDocsError("");
+    loadDocs();
+  }, [loadDocs]);
+
+  // While anything is processing in the background, poll the
+  // list until it settles. Capped so a stuck document does not
+  // poll forever; the interval is cleaned up on unmount,
+  // workspace change, and once nothing is processing.
+  const anyProcessing = hasProcessingDocuments(docs);
+  useEffect(() => {
+    if (!workspaceId || !anyProcessing) return undefined;
+    const forWorkspace = workspaceId;
+    const startedAt = Date.now();
+    let inFlight = false;
+    const timer = setInterval(() => {
+      if (Date.now() - startedAt > POLL_MAX_MS) {
+        clearInterval(timer);
+        if (workspaceRef.current === forWorkspace) {
+          setMsg("Still processing — this is taking longer than usual. "
+            + "Your material will become searchable when it is ready; "
+            + "reload the page to check again.");
+        }
+        return;
+      }
+      if (inFlight) return;
+      inFlight = true;
+      const seq = ++docsSeqRef.current;
+      getDocuments(forWorkspace)
+        .then((d) => applyServerDocs(
+          forWorkspace, Array.isArray(d) ? d : [], { announce: true, seq }))
+        .catch(() => {
+          // A failed poll changes nothing on screen; the next
+          // tick retries until the cap.
+        })
+        .finally(() => { inFlight = false; });
+    }, POLL_INTERVAL_MS);
+    return () => clearInterval(timer);
+  }, [workspaceId, anyProcessing, pollNonce, applyServerDocs]);
+
+  // A confirmed ingest (file or link): show the returned document
+  // in the list immediately, then reconcile with the server. The
+  // optimistic merge is what keeps the list correct in-session
+  // even if the follow-up GET is slow, fails, or is stale. A
+  // processing document is not searchable yet, so dependent data
+  // refreshes when polling sees it become ready, not now.
+  function handleIngested(forWorkspace, r, readyMsg) {
+    if (workspaceRef.current !== forWorkspace) return;
+    showDocs(mergeDocument(docsRef.current, r));
+    if (r.id != null) preserveIdsRef.current.add(String(r.id));
+    const status = docStatus(r);
+    if (status === "processing") {
+      setMsg(processingMessage(r));
+      setPollNonce((n) => n + 1);
+    } else if (status === "failed") {
+      setMsg(failedMessage(r));
+    } else {
+      setMsg(readyMsg);
+      onDataChanged?.();
+    }
+    loadDocs();
+  }
 
   async function uploadFile(file) {
     if (!file || uploading || addingLink) return;
+    const forWorkspace = workspaceId;
     // Visible immediately, before the request starts: a large file
     // on a slow connection must never look like nothing happened.
+    // The controls re-enable as soon as the upload request itself
+    // returns, even while the document processes in the background.
     setUploading(true);
     setMsg("Uploading…");
     try {
-      const r = await uploadPdf(workspaceId, file);
+      const r = await uploadPdf(forWorkspace, file);
       if (r?.filename) {
-        setMsg(`Ingested ${r.filename}: ${r.pages} pages, ${r.chunk_count} chunks${r.warning ? ` — ${r.warning}` : ""}`);
-        loadDocs();
-        onDataChanged?.();
-      } else {
+        handleIngested(forWorkspace, r,
+          `Ingested ${r.filename}: ${r.pages} pages, ${r.chunk_count} chunks${r.warning ? ` — ${r.warning}` : ""}`);
+      } else if (workspaceRef.current === forWorkspace) {
         setMsg("Upload failed — the server did not confirm the file. Please try again.");
       }
     } catch (e) {
-      setMsg(readableErrorMessage(e, "Upload failed"));
+      if (workspaceRef.current === forWorkspace) {
+        setMsg(readableErrorMessage(e, "Upload failed"));
+      }
     } finally {
       setUploading(false);
     }
@@ -123,20 +253,22 @@ export default function GeneratePanel({
   async function onAddLink() {
     const url = linkUrl.trim();
     if (!url || addingLink || uploading) return;
+    const forWorkspace = workspaceId;
     setAddingLink(true);
     setMsg("Adding link…");
     try {
-      const r = await addLinkSource(workspaceId, url);
+      const r = await addLinkSource(forWorkspace, url);
       if (r?.filename) {
-        setMsg(`Ingested ${r.filename}: ${r.chunk_count} chunks`);
-        setLinkUrl("");
-        loadDocs();
-        onDataChanged?.();
-      } else {
+        if (workspaceRef.current === forWorkspace) setLinkUrl("");
+        handleIngested(forWorkspace, r,
+          `Ingested ${r.filename}: ${r.chunk_count} chunks${r.warning ? ` — ${r.warning}` : ""}`);
+      } else if (workspaceRef.current === forWorkspace) {
         setMsg("Could not add that link — the server did not confirm it. Please try again.");
       }
     } catch (e) {
-      setMsg(readableErrorMessage(e, "Could not add that link"));
+      if (workspaceRef.current === forWorkspace) {
+        setMsg(readableErrorMessage(e, "Could not add that link"));
+      }
     } finally {
       setAddingLink(false);
     }
@@ -147,13 +279,24 @@ export default function GeneratePanel({
       `Delete "${doc.filename}"? Its chunks and anything generated from it will be removed.`)) {
       return;
     }
+    const forWorkspace = workspaceId;
     try {
       await deleteDocument(doc.id);
+      if (workspaceRef.current !== forWorkspace) return;
+      // Remove it from the list at once (and stop preserving it
+      // against stale GETs), then reconcile with the server.
+      if (doc.id != null) preserveIdsRef.current.delete(String(doc.id));
+      showDocs((docsRef.current || []).filter(
+        (d) => String(d.id) !== String(doc.id)));
       setMsg(`Deleted ${doc.filename}`);
       loadDocs();
       onDataChanged?.();
     } catch (e) {
+      if (workspaceRef.current !== forWorkspace) return;
       setMsg(readableErrorMessage(e, "Delete failed"));
+      // The document is still on the server; make sure the list
+      // shows it (e.g. a failed document awaiting re-upload).
+      loadDocs();
     }
   }
 
@@ -374,15 +517,12 @@ export default function GeneratePanel({
         <p className="cap-note">No material yet — add your first file or link above.</p>
       )}
       {docs && docs.map((doc) => (
-        <div className="mat-item" key={doc.id}>
+        <div className={`mat-item is-${docStatus(doc)}`} key={doc.id}>
           <div className="thumb" aria-hidden="true">{docBadge(doc)}</div>
           <div className="mat-meta">
             <b>{doc.filename}</b>
-            <span>
-              {doc.pages} page{doc.pages === 1 ? "" : "s"} · {doc.chunk_count} chunk{doc.chunk_count === 1 ? "" : "s"}
-              {doc.pages_needing_ocr
-                ? ` · ${doc.pages_needing_ocr} page${doc.pages_needing_ocr === 1 ? "" : "s"} awaiting OCR`
-                : ""}
+            <span className={`doc-status doc-status-${docStatus(doc)}`}>
+              {docStatusLine(doc)}
             </span>
           </div>
           <button

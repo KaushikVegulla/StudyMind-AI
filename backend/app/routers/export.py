@@ -127,7 +127,12 @@ def export_study_pack(workspace_id: str,
              f"Exported from StudyMind on {today}. Everything below was "
              "generated from the documents in this workspace."]
 
-    documents = repo.list_documents(workspace_id, owner_id=user_id)
+    # Ready-only: a processing/failed document contributed nothing
+    # to the pack, so listing it would claim material that is not
+    # actually in here.
+    documents = [d for d in repo.list_documents(workspace_id,
+                                                owner_id=user_id)
+                 if d.get("status", "ready") == "ready"]
     if documents:
         parts += ["", "## Documents", ""]
         parts += [f"- **{d['filename']}** — {d['pages']} page(s), "
