@@ -13,7 +13,7 @@ A RAG-based study assistant built by **Vegulla Virendra Kaushik** —
 BTech CSE (AI & ML), Semester 4, Centurion University (CUTM), Bhubaneswar.
 
 Upload your lecture material into a subject workspace, ask questions, and get
-answers **with citations to the exact document, page and chunk** they came
+answers **with citation cards naming the exact document and page, with the source excerpt** they came
 from — plus summaries, flashcards, quizzes, mind maps and audio overviews
 generated only from your own material.
 
@@ -88,8 +88,8 @@ real, not staged.
 The question — *"What is the formula for the Z score, and what are its mean
 and standard deviation?"* — is answered from the handwritten page itself:
 **Z = (X − mu) / sigma, mean 0, standard deviation 1**. Every citation card
-under the answer names the source (`72774_0_svnb.jpg`, page 1, chunk 0/1) and
-shows the exact OCR'd text used, so the answer can be checked against the
+under the answer names the source (`72774_0_svnb.jpg`, page 1) and
+shows the exact OCR'd excerpt used, so the answer can be checked against the
 note in one glance.
 
 This capture also shows the honesty labelling working as designed: it was
@@ -97,8 +97,8 @@ taken while the Gemini free tier was unreachable, so the UI prints
 `mode: extractive_scaffold` — the answer is assembled from the cited chunks
 and *labelled* as a fallback, never dressed up as an LLM answer. The same
 question through the API returns `mode: llm` when Gemini responds. Answer
-styles (Concise / Standard / Exam / Socratic tutor) and the optional HyDE
-search toggle sit under the input.
+styles (Concise / Standard / Exam / Socratic tutor) and the optional Deep search (HyDE)
+toggle sit under the input.
 
 ### Material — one workspace, every way in
 
@@ -148,7 +148,7 @@ set, no countdown. Nothing is inferred.
 - Hybrid retrieval: vector similarity (pgvector) + keyword ranking (Postgres `tsvector`) fused with Reciprocal Rank Fusion, an optional local FlashRank rerank, and a refusal threshold
 - Parent-child retrieval: small child chunks are matched for precision, the parent chunk gives the answer its context, citations still name the child's page
 - Answer styles: concise / standard / exam / **socratic** (a grounded hint plus a guiding question instead of the direct answer, unless you explicitly ask to be told)
-- Optional HyDE search (off by default): a hypothetical answer is embedded instead of the raw question
+- Optional Deep search (HyDE, off by default): a hypothetical answer is embedded instead of the raw question
 
 **Generating & reviewing**
 
@@ -307,10 +307,10 @@ npm run build                       # production build
 ```
 
 CI (`.github/workflows/ci.yml`) runs the backend suite, the eval harness in
-offline mode, the frontend tests and the frontend build on every push and
-pull request. One Postgres round-trip test runs only when
-`TEST_DATABASE_URL` is set and is skipped without it, so live-Postgres
-execution is not covered by the default run. LLM tests use mock transports
+offline mode and the frontend build on every push and pull request; the
+frontend tests above are a local check, not a CI step. Two Postgres tests
+run only when `TEST_DATABASE_URL` is set and are skipped without it, so
+live-Postgres execution is not covered by the default run. LLM tests use mock transports
 with injected clocks, so the suite never actually sleeps or spends quota.
 
 ---
