@@ -69,7 +69,7 @@ def _workspace_with_doc():
 def _mock_llm(monkeypatch, reply):
     monkeypatch.setenv("GEMINI_API_KEY", "test-key-not-real")
     monkeypatch.delenv("GROQ_API_KEY", raising=False)
-    monkeypatch.setattr(llm, "generate_text", lambda prompt: reply)
+    monkeypatch.setattr(llm, "generate_text", lambda prompt, **kwargs: reply)
 
 
 # A model reply with everything the sanitiser must strip: markdown
@@ -112,7 +112,7 @@ def test_llm_script_round_trip_is_sanitised(monkeypatch):
 def test_script_is_cached_on_second_call(monkeypatch):
     calls = {"n": 0}
 
-    def counting_generate(prompt):
+    def counting_generate(prompt, **kwargs):
         calls["n"] += 1
         return DIRTY_SCRIPT
 

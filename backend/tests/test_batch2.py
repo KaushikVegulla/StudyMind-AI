@@ -90,6 +90,17 @@ def test_mcq_valid_item_normalises():
     assert valid[0]["answer"] == "Adds an item to the top"
 
 
+def test_mcq_explanation_carried_and_capped():
+    item = {**VALID, "explanation": "Push adds to the top. " + "x" * 600}
+    valid, rejected = quiz_validation.validate_quiz([item], SOURCE)
+    assert rejected == []
+    assert valid[0]["explanation"].startswith("Push adds to the top.")
+    assert len(valid[0]["explanation"]) == 500
+    # Missing explanation never rejects a valid item.
+    valid, _ = quiz_validation.validate_quiz([VALID], SOURCE)
+    assert valid[0]["explanation"] == ""
+
+
 def test_mcq_rejects_wrong_option_count():
     bad = {**VALID, "options": VALID["options"][:3]}
     assert quiz_validation.validate_mcq(bad, SOURCE)
@@ -143,7 +154,7 @@ def test_generation_cache_calls_llm_once(monkeypatch):
     monkeypatch.setenv("GEMINI_API_KEY", "test-key-not-real")
     calls = {"n": 0}
 
-    def counting_generate(prompt):
+    def counting_generate(prompt, **kwargs):
         calls["n"] += 1
         return "A cached summary of stacks and LIFO order."
 
@@ -178,7 +189,7 @@ INVALID_JSON = ('[{"question": "Bad item", "options": ["only", "two"], '
 def test_quiz_retries_once_then_uses_valid_output(monkeypatch):
     monkeypatch.setenv("GEMINI_API_KEY", "test-key-not-real")
     outputs = iter([INVALID_JSON, QUIZ_JSON])
-    monkeypatch.setattr(llm, "generate_text", lambda prompt: next(outputs))
+    monkeypatch.setattr(llm, "generate_text", lambda prompt, **kwargs: next(outputs))
     _repo, ws, _doc = _workspace_with_doc()
 
     body = client.post("/api/generate/quiz",
@@ -189,7 +200,7 @@ def test_quiz_retries_once_then_uses_valid_output(monkeypatch):
 
 def test_quiz_falls_back_to_scaffold_when_always_invalid(monkeypatch):
     monkeypatch.setenv("GEMINI_API_KEY", "test-key-not-real")
-    monkeypatch.setattr(llm, "generate_text", lambda prompt: INVALID_JSON)
+    monkeypatch.setattr(llm, "generate_text", lambda prompt, **kwargs: INVALID_JSON)
     _repo, ws, _doc = _workspace_with_doc(
         "A queue is a FIFO structure used for scheduling tasks fairly "
         "across many waiting processes in an operating system.")
@@ -270,7 +281,7 @@ def test_generate_answer_passes_style_to_prompt(monkeypatch):
 
 def test_chat_accepts_style(monkeypatch):
     monkeypatch.setenv("GEMINI_API_KEY", "test-key-not-real")
-    monkeypatch.setattr(llm, "generate_text", lambda prompt: "Styled answer")
+    monkeypatch.setattr(llm, "generate_text", lambda prompt, **kwargs: "Styled answer")
     _repo, ws, _doc = _workspace_with_doc()
     body = client.post("/api/chat/ask",
                        json={"question": "What is a stack?",

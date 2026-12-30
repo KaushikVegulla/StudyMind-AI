@@ -489,7 +489,7 @@ def llm_armour(monkeypatch):
 def test_retry_succeeds_after_429(llm_armour, monkeypatch):
     calls = {"n": 0}
 
-    def flaky(prompt):
+    def flaky(prompt, deadline=None):
         calls["n"] += 1
         if calls["n"] < 3:
             raise _status_error(429)
@@ -503,7 +503,7 @@ def test_retry_succeeds_after_429(llm_armour, monkeypatch):
 def test_non_retryable_error_is_not_retried(llm_armour, monkeypatch):
     calls = {"n": 0}
 
-    def bad_request(prompt):
+    def bad_request(prompt, deadline=None):
         calls["n"] += 1
         raise _status_error(400)
 
@@ -520,12 +520,12 @@ def test_cooldown_skips_provider_and_chain_falls_through(llm_armour,
     monkeypatch.setenv("GROQ_API_KEY", "test-key-not-real")
     gemini_calls = {"n": 0}
 
-    def down(prompt):
+    def down(prompt, deadline=None):
         gemini_calls["n"] += 1
         raise httpx.ConnectError("no network")
 
     monkeypatch.setitem(llm._CALLERS, "gemini", down)
-    monkeypatch.setitem(llm._CALLERS, "groq", lambda prompt: "groq answer")
+    monkeypatch.setitem(llm._CALLERS, "groq", lambda prompt, deadline=None: "groq answer")
 
     assert llm.generate_text("p") == "groq answer"   # failure 1
     assert llm.generate_text("p") == "groq answer"   # failure 2 -> cooldown
@@ -542,7 +542,7 @@ def test_cooldown_expires(llm_armour, monkeypatch):
     monkeypatch.setenv("LLM_COOLDOWN_SECONDS", "60")
     calls = {"n": 0}
 
-    def flaky(prompt):
+    def flaky(prompt, deadline=None):
         calls["n"] += 1
         if calls["n"] == 1:
             raise httpx.ConnectError("no network")

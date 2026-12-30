@@ -31,6 +31,7 @@ from __future__ import annotations
 
 import json
 import re
+import time
 
 from fastapi import APIRouter, Depends, HTTPException
 from pydantic import BaseModel, Field
@@ -40,6 +41,12 @@ from ..services import llm, quiz_validation, rag, scheduling
 from ..services.auth import current_user_id
 
 router = APIRouter(prefix="/generate", tags=["generate"])
+
+# Whole-chain LLM budget for one generation request. The client
+# deadline is 120s; answering with the labelled scaffold inside
+# 90s beats a client timeout with nothing (live quiz timed out
+# twice at 120s while the server kept retrying models/providers).
+GENERATION_DEADLINE_SECONDS = 90.0
 
 
 class GenerateIn(BaseModel):
@@ -167,7 +174,8 @@ def summary(body: GenerateIn,
         text = llm.generate_text(
             "Summarise the study material below in clear paragraphs for a "
             "student revising for an exam. Use only this material.\n\n"
-            + _context(chunks)
+            + _context(chunks),
+            deadline_seconds=GENERATION_DEADLINE_SECONDS,
         )
         if text:
             return _store(body, "summary",
@@ -196,7 +204,8 @@ def flashcards(body: GenerateIn,
             f"Create {body.count} flashcards from the study material below. "
             "Reply with ONLY a JSON array of objects with keys \"front\" "
             "(a question or prompt) and \"back\" (the answer). Use only "
-            "this material.\n\n" + _context(chunks)
+            "this material.\n\n" + _context(chunks),
+            deadline_seconds=GENERATION_DEADLINE_SECONDS,
         )
         parsed = _parse_json(raw)
         if isinstance(parsed, list) and parsed and \
@@ -277,21 +286,34 @@ def quiz(body: GenerateIn,
         prompt = (
             f"Create {body.count} multiple-choice questions from the study "
             "material below. Reply with ONLY a JSON array of objects with "
-            "keys \"question\", \"options\" (array of 4 strings) and "
-            "\"answer\" (the exact correct option string). Use only this "
-            "material.\n\n" + _context(chunks)
+            "keys \"question\", \"options\" (array of 4 strings), "
+            "\"answer\" (the exact correct option string) and "
+            "\"explanation\" (one sentence from the material saying why "
+            "the answer is correct). Use only this material.\n\n"
+            # Smaller context than summary: 5 MCQs need breadth, not
+            # depth, and prompt size is latency on free tiers.
+            + _context(chunks, limit=4000)
         )
-        # One retry: a first response whose items all fail validation
-        # (wrong option count, duplicates, ungrounded) is regenerated
-        # once before falling back to the scaffold.
-        for _attempt in range(2):
-            items = _parse_json(llm.generate_text(prompt))
+        # One validation retry, but only when the first attempt
+        # returned fast enough that a second fits the shared 90s
+        # budget — otherwise the labelled scaffold answers inside
+        # the client deadline instead of a 120s timeout.
+        started = time.monotonic()
+        for attempt in range(2):
+            elapsed = time.monotonic() - started
+            remaining = GENERATION_DEADLINE_SECONDS - elapsed
+            if remaining <= 5:
+                break
+            items = _parse_json(llm.generate_text(
+                prompt, deadline_seconds=remaining))
             valid, _rejected = quiz_validation.validate_quiz(
                 items, source_texts)
             if valid:
                 return _store(body, "quiz",
                               {"quiz": valid[: body.count], "mode": "llm"},
                               user_id)
+            if time.monotonic() - started > 45:
+                break
     questions = [{"question": "Which statement from your notes is correct?",
                   "options": [s], "answer": s,
                   "note": "Scaffold quiz - MCQ distractors arrive with LLM generation"}
@@ -401,7 +423,8 @@ def mind_map(body: GenerateIn,
             f"At most {MIND_MAP_MAX_DEPTH} levels below the root and "
             f"at most {MIND_MAP_MAX_CHILDREN} children per node. Node "
             "titles are short phrases taken only from this material.\n\n"
-            + _context(chunks)
+            + _context(chunks),
+            deadline_seconds=GENERATION_DEADLINE_SECONDS,
         )
         tree = _clean_mind_map_node(_parse_json(raw))
     if tree is not None:
@@ -474,7 +497,8 @@ def audio_overview(body: GenerateIn,
             "no citation markers, no URLs. Cover the main points in "
             "order, in connected prose, using only this material. "
             "Aim for roughly 1200 to 2500 characters.\n\n"
-            + _context(chunks)
+            + _context(chunks),
+            deadline_seconds=GENERATION_DEADLINE_SECONDS,
         )
         script = _sanitise_script(raw) if raw else ""
         if len(script) >= AUDIO_SCRIPT_MIN_CHARS:

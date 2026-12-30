@@ -580,3 +580,6 @@ input::placeholder { color: var(--muted); opacity: 1; }
   color: #c0392b; font: 700 13.5px "Manrope", system-ui, sans-serif;
   cursor: pointer; text-decoration: underline; min-height: 44px;
 }
+.gen-heading { margin: 0.8em 0 0.3em; }
+.gen-list { margin: 0.4em 0 0.8em; padding-left: 1.4em; }
+.gen-explanation { margin-top: 0.25em; }

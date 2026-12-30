@@ -76,7 +76,7 @@ def test_generate_endpoints_use_llm_json(monkeypatch):
     monkeypatch.setenv("GEMINI_API_KEY", "test-key-not-real")
     monkeypatch.setattr(
         llm, "generate_text",
-        lambda prompt: '```json\n[{"front": "What is a B-tree?", '
+        lambda prompt, **kwargs: '```json\n[{"front": "What is a B-tree?", '
                        '"back": "A self-balancing search tree"}]\n```')
 
     from fastapi.testclient import TestClient
@@ -98,3 +98,33 @@ def test_generate_endpoints_use_llm_json(monkeypatch):
     body = r.json()
     assert body["mode"] == "llm"
     assert body["flashcards"][0]["front"] == "What is a B-tree?"
+
+
+def test_generate_text_deadline_bounds_chain(monkeypatch):
+    monkeypatch.setenv("GEMINI_API_KEY", "test-key-not-real")
+    monkeypatch.setenv("LLM_MAX_ATTEMPTS", "3")
+    clock = {"t": 1000.0}
+    monkeypatch.setattr(llm, "_now", lambda: clock["t"])
+    monkeypatch.setattr(llm, "_sleep", lambda s: None)
+    calls = {"n": 0}
+
+    def slow_fail(prompt, deadline=None):
+        calls["n"] += 1
+        clock["t"] += 40  # each attempt burns 40s of budget
+        raise httpx.TimeoutException("slow")
+
+    monkeypatch.setitem(llm._CALLERS, "gemini", slow_fail)
+    assert llm.generate_text("p", deadline_seconds=90) is None
+    # Without deadline: 3 attempts. With 90s: retry stops once
+    # remaining budget is too small — at most 3, never unbounded,
+    # and total simulated time stays near the budget.
+    assert calls["n"] <= 3
+    assert clock["t"] - 1000.0 <= 130
+
+
+def test_timeout_for_respects_deadline(monkeypatch):
+    monkeypatch.setattr(llm, "_now", lambda: 100.0)
+    assert llm._timeout_for(112.0, 30.0) == 12.0
+    assert llm._timeout_for(None, 30.0) == 30.0
+    with pytest.raises(httpx.TimeoutException):
+        llm._timeout_for(99.0, 30.0)

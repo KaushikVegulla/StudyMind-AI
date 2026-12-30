@@ -344,7 +344,7 @@ export default function GeneratePanel({
     }
     const forWorkspace = workspaceId;
     setBusyAction(kind);
-    setMsg("Generating…");
+    setMsg("Generating… this can take up to a minute on the free AI tier.");
     try {
       const r = await generate(kind, forWorkspace, count, { force });
       if (workspaceRef.current !== forWorkspace) return;
@@ -367,7 +367,7 @@ export default function GeneratePanel({
   async function runMindMap() {
     if (busyAction) return;
     setBusyAction("mind-map");
-    setMsg("Generating…");
+    setMsg("Generating… this can take up to a minute on the free AI tier.");
     try {
       const r = await generate("mind-map", workspaceId, count);
       if (r?.mind_map) {
@@ -404,7 +404,7 @@ export default function GeneratePanel({
     if (busyAction) return;
     stopListening();
     setBusyAction("audio-overview");
-    setMsg("Generating…");
+    setMsg("Generating… this can take up to a minute on the free AI tier.");
     try {
       const r = await generate("audio-overview", workspaceId, count);
       if (r?.script) {

@@ -118,16 +118,36 @@ def _is_retryable(exc: Exception) -> bool:
     return isinstance(exc, (httpx.TimeoutException, httpx.TransportError))
 
 
-def _call_with_retry(provider: str, fn) -> str | None:
+def _remaining(deadline: float | None) -> float | None:
+    return None if deadline is None else deadline - _now()
+
+
+def _timeout_for(deadline: float | None, cap: float) -> float:
+    """Per-call HTTP timeout honouring an overall deadline, so a
+    chain of models/providers/retries can never outlive the
+    caller's budget (the quiz route's 90s vs the client's 120s)."""
+    remaining = _remaining(deadline)
+    if remaining is None:
+        return cap
+    if remaining <= 0:
+        raise httpx.TimeoutException("LLM deadline exceeded")
+    return min(cap, remaining)
+
+
+def _call_with_retry(provider: str, fn,
+                     deadline: float | None = None) -> str | None:
     """Run one provider call with retry/backoff. Returns the call's
     result; re-raises the last exception when attempts are exhausted
-    or the error is not retryable."""
+    or the error is not retryable. With a deadline, retries stop
+    when too little budget remains for another attempt."""
     attempts = _max_attempts()
     for attempt in range(attempts):
         try:
             result = fn()
         except Exception as exc:
-            if attempt < attempts - 1 and _is_retryable(exc):
+            remaining = _remaining(deadline)
+            if attempt < attempts - 1 and _is_retryable(exc) \
+                    and (remaining is None or remaining > 5):
                 delay = _retry_base_seconds() * (2 ** attempt)
                 _sleep(delay + _jitter(delay))
                 continue
@@ -206,7 +226,7 @@ def _gemini_models() -> list[str]:
     return [primary] + [m for m in fallbacks if m != primary]
 
 
-def _call_gemini(prompt: str) -> str | None:
+def _call_gemini(prompt: str, deadline: float | None = None) -> str | None:
     last_exc: Exception | None = None
     for model in _gemini_models():
         url = (f"https://generativelanguage.googleapis.com/v1beta/models/"
@@ -219,7 +239,7 @@ def _call_gemini(prompt: str) -> str | None:
                     "contents": [{"parts": [{"text": prompt}]}],
                     "generationConfig": {"temperature": 0.2},
                 },
-                timeout=30.0,  # per-model cap: worst case ~90s over 3 models
+                timeout=_timeout_for(deadline, 30.0),  # per-model cap, deadline-bound
             )
             resp.raise_for_status()
         except Exception as exc:  # 404 retired model / 503 demand / network
@@ -233,7 +253,7 @@ def _call_gemini(prompt: str) -> str | None:
     return None
 
 
-def _call_groq(prompt: str) -> str | None:
+def _call_groq(prompt: str, deadline: float | None = None) -> str | None:
     model = os.getenv("GROQ_MODEL") or "llama-3.3-70b-versatile"
     resp = _post(
         "https://api.groq.com/openai/v1/chat/completions",
@@ -243,6 +263,7 @@ def _call_groq(prompt: str) -> str | None:
             "messages": [{"role": "user", "content": prompt}],
             "temperature": 0.2,
         },
+        timeout=_timeout_for(deadline, TIMEOUT_SECONDS),
     )
     resp.raise_for_status()
     return resp.json()["choices"][0]["message"]["content"].strip() or None
@@ -441,18 +462,32 @@ def generate_speech(script: str) -> tuple[bytes, int] | None:
         return None
 
 
-def generate_text(prompt: str) -> str | None:
+def generate_text(prompt: str,
+                  deadline_seconds: float | None = None) -> str | None:
     """Run a prompt on the provider chain (configured provider, then
     the other, each with retry/backoff and cooldown — see the module
     docstring). None = not configured or every provider failed
-    (details go to stderr, never to the user as a fake answer)."""
+    (details go to stderr, never to the user as a fake answer).
+
+    ``deadline_seconds`` bounds the WHOLE chain — models, retries
+    and provider fallback share one budget. Without it the worst
+    case was 3 Gemini models x 30s x 3 attempts + Groq retries,
+    far past any client timeout; generation routes pass 90s so a
+    labelled fallback answers before the client's 120s deadline."""
+    deadline = None if deadline_seconds is None \
+        else _now() + deadline_seconds
     for provider in provider_chain():
+        remaining = _remaining(deadline)
+        if remaining is not None and remaining <= 0:
+            break
         if _in_cooldown(provider):
             print(f"[llm] {provider} skipped (cooldown)", file=sys.stderr)
             continue
         try:
-            result = _call_with_retry(provider,
-                                      lambda: _CALLERS[provider](prompt))
+            result = _call_with_retry(
+                provider,
+                lambda provider=provider: _CALLERS[provider](prompt, deadline),
+                deadline=deadline)
         except Exception as exc:  # network, quota, bad key, bad shape
             print(f"[llm] {provider} call failed: "
                   f"{type(exc).__name__}: {exc}", file=sys.stderr)
