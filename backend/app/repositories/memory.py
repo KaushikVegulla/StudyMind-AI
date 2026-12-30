@@ -176,7 +176,7 @@ class MemoryRepository:
                    now if status == "processing" else None),
                "created_at": now}
         self.documents[doc_id] = doc
-        return dict(doc)
+        return self._with_embedding_counts(doc)
 
     @_locked
     def update_document_status(self, document_id: str, status: str,
@@ -196,7 +196,21 @@ class MemoryRepository:
             # because created_at is ancient.
             doc["processing_started_at"] = datetime.now(
                 timezone.utc).isoformat()
-        return dict(doc)
+        return self._with_embedding_counts(doc)
+
+    def _with_embedding_counts(self, doc: dict) -> dict:
+        """Document dict plus searchable/embedded chunk counts.
+        Searchable = child chunks, plus parents with no children
+        (the same definition ingestion embeds)."""
+        chunks = [c for c in self.chunks.values()
+                  if c["document_id"] == doc["id"]]
+        parents = {c.get("parent_id") for c in chunks
+                   if c.get("parent_id")}
+        searchable = [c for c in chunks
+                      if c.get("parent_id") or c["id"] not in parents]
+        return {**doc, "searchable_chunks": len(searchable),
+                "embedded_chunks": sum(
+                    1 for c in searchable if c.get("embedding"))}
 
     @_locked
     def get_document_chunks(self, document_id: str) -> list[dict]:
@@ -267,7 +281,7 @@ class MemoryRepository:
         if workspace_id:
             docs = [d for d in docs if d["workspace_id"] == workspace_id]
         self._mark_stale_processing(docs)
-        return [dict(d) for d in docs]
+        return [self._with_embedding_counts(d) for d in docs]
 
     @_locked
     def get_document(self, document_id: str,
@@ -277,7 +291,7 @@ class MemoryRepository:
                 doc["workspace_id"], owner_id):
             return None
         self._mark_stale_processing([doc])
-        return dict(doc)
+        return self._with_embedding_counts(doc)
 
     @_locked
     def delete_document(self, document_id: str,

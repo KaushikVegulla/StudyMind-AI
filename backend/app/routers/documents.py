@@ -130,12 +130,16 @@ def _finish_ingest(repo, document_id: str, workspace_name: str,
     document's searchable chunks in batches, persisting each batch,
     then mark it ready.
 
-    Failure honesty: an embedding RuntimeError (no runtime could
-    serve) still marks the document ready with a keyword-fallback
-    warning — the same fallback synchronous ingestion has always
-    used — but any batches already persisted are cleared first, so
-    a ready document is never half-embedded (vector search would
-    silently cover only part of it). Any other exception marks it
+    Only searchable chunks still missing an embedding are embedded,
+    so a retry after a partial success spends quota only on the
+    gap. Failure honesty: an embedding RuntimeError (no runtime
+    could serve) still marks the document ready, preserving every
+    vector already stored (prior runs and this one) and warning
+    accurately — keyword fallback when none embedded, incomplete
+    embeddings with counts when some are. Destroying good vectors
+    because a later batch hit quota would make search worse, not
+    honester; the warning plus Retry embeddings is the contract.
+    Any other exception marks it
     failed with a readable error and no internal detail, and is
     logged with its traceback. Status transitions are guarded to
     documents still "processing" in the repository, so a document
@@ -153,33 +157,40 @@ def _finish_ingest(repo, document_id: str, workspace_name: str,
         searchable = [c for c in chunks
                       if c.get("parent_id")
                       or c["id"] not in parents_with_children]
+        missing = [c for c in searchable if not c.get("embedding")]
+        embedded_count = len(searchable) - len(missing)
         batch_size = (embeddings.gemini_batch_size()
                       if embeddings.active_embedder_name() == "gemini"
                       else INGEST_EMBED_BATCH_SIZE)
-        for start in range(0, len(searchable), batch_size):
-            batch = searchable[start:start + batch_size]
+        for start in range(0, len(missing), batch_size):
+            batch = missing[start:start + batch_size]
             try:
                 vectors = embeddings.embed_texts(
                     [_embedding_text(workspace_name, filename, c)
                      for c in batch])
             except RuntimeError as exc:
-                # No embeddings runtime could serve: ready with
-                # keyword fallback, exactly the synchronous path's
-                # behaviour. Clear embeddings across ALL searchable
-                # chunks first — half-embedded is worse than none,
-                # and a crashed earlier run (or retry of a partly
-                # embedded document) may have persisted vectors
-                # this attempt never touched. (Only the embed call
-                # gets this treatment — a database RuntimeError
-                # elsewhere is a real failure, not a fallback.)
-                repo.set_chunk_embeddings(
-                    [(c["id"], None) for c in searchable])
-                fallback = (
-                    "Embeddings could not be created for this "
-                    f"document ({embeddings.failure_label(exc)}), "
-                    "so search will use keyword fallback instead "
-                    "of vector search. Use Retry embeddings to "
-                    "try again.")
+                # No embeddings runtime could serve the rest:
+                # ready, preserving vectors already stored, with
+                # a warning that matches reality. (Only the embed
+                # call gets this treatment — a database
+                # RuntimeError elsewhere is a real failure, not a
+                # fallback.)
+                if embedded_count:
+                    fallback = (
+                        "Embeddings are incomplete for this "
+                        f"document ({embedded_count} of "
+                        f"{len(searchable)} searchable chunks "
+                        f"embedded; {embeddings.failure_label(exc)}), "
+                        "so search may use keyword fallback for "
+                        "the rest. Use Retry embeddings to "
+                        "try again.")
+                else:
+                    fallback = (
+                        "Embeddings could not be created for this "
+                        f"document ({embeddings.failure_label(exc)}), "
+                        "so search will use keyword fallback instead "
+                        "of vector search. Use Retry embeddings to "
+                        "try again.")
                 repo.update_document_status(
                     document_id, "ready",
                     warning=(f"{warning} {fallback}"
@@ -190,6 +201,7 @@ def _finish_ingest(repo, document_id: str, workspace_name: str,
                     "embedding count does not match chunk count")
             repo.set_chunk_embeddings(
                 [(c["id"], vector) for c, vector in zip(batch, vectors)])
+            embedded_count += len(batch)
     except Exception:
         logger.exception(
             "Background ingest failed for document %s", document_id)
@@ -325,10 +337,16 @@ def _without_embedding_fallback(warning: str | None) -> str | None:
         return None
     if _EMBEDDING_WARNING_RE is None:
         import re
+        # Every format ever shipped: the original sentence with
+        # no failure label, the labelled one, and the partial
+        # "incomplete" one. Missing the original format is what
+        # left a stale keyword-fallback warning on a fully
+        # embedded document whose retry then 409'd.
         _EMBEDDING_WARNING_RE = re.compile(
-            r"Embeddings could not be created for this document "
-            r"\([^)]*\), so search will use keyword fallback "
-            r"instead of vector search\."
+            r"Embeddings (?:could not be created|are incomplete) "
+            r"for this document(?: \([^)]*\))?, so search "
+            r"(?:will|may) use keyword fallback (?:instead of "
+            r"vector search|for the rest)\."
             r"(?: Use Retry embeddings to try again\.)?\s*")
     cleaned = _EMBEDDING_WARNING_RE.sub("", warning).strip()
     return cleaned or None
@@ -348,9 +366,6 @@ async def retry_embeddings(document_id: str,
         raise HTTPException(404, "Document not found")
     if document.get("status") == "processing":
         raise HTTPException(409, "This document is already processing")
-    if not embeddings.embeddings_available():
-        raise HTTPException(
-            409, "No embeddings runtime is configured on this server")
     chunks = await run_in_threadpool(repo.get_document_chunks, document_id)
     parents_with_children = {c.get("parent_id") for c in chunks
                              if c.get("parent_id")}
@@ -360,12 +375,28 @@ async def retry_embeddings(document_id: str,
     if not searchable:
         raise HTTPException(
             409, "This document has no searchable text to embed")
+    base_warning = _without_embedding_fallback(document.get("warning"))
     if all(c.get("embedding") for c in searchable):
+        if base_warning == (document.get("warning") or None) \
+                and document.get("status") == "ready":
+            raise HTTPException(
+                409, "This document already has embeddings")
+        # Fully embedded but carrying a stale keyword-fallback
+        # warning (or a failed status): self-heal instead of
+        # 409ing forever. No runtime needed — nothing to embed.
+        healed = await run_in_threadpool(
+            repo.update_document_status, document_id, "ready",
+            error=None, warning=base_warning,
+            expected_status=document.get("status") or "ready")
+        if not healed:
+            raise HTTPException(
+                409, "This document is already processing")
+        return healed
+    if not embeddings.embeddings_available():
         raise HTTPException(
-            409, "This document already has embeddings")
+            409, "No embeddings runtime is configured on this server")
     workspace = await run_in_threadpool(
         repo.get_workspace, document["workspace_id"], owner_id=user_id)
-    base_warning = _without_embedding_fallback(document.get("warning"))
     claimed = await run_in_threadpool(
         repo.update_document_status, document_id, "processing",
         error=None, warning=base_warning,

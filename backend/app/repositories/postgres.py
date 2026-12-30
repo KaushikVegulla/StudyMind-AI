@@ -251,9 +251,17 @@ class PostgresRepository:
                     "%s::vector, %s)",
                     rows,
                 )
+        parents = {c.get("parent_ref") for c in chunks
+                   if c.get("parent_ref")}
+        searchable = [c for c in chunks
+                      if c.get("ref") not in parents]
         return {"id": doc_id, "workspace_id": workspace_id,
                 "filename": filename, "pages": pages,
-                "chunk_count": len(chunks), "extractor": extractor,
+                "chunk_count": len(chunks),
+                "searchable_chunks": len(searchable),
+                "embedded_chunks": sum(
+                    1 for c in searchable if c.get("embedding")),
+                "extractor": extractor,
                 "pages_needing_ocr": pages_needing_ocr,
                 "status": status, "error": error, "warning": warning,
                 "processing_started_at": (
@@ -284,7 +292,8 @@ class PostgresRepository:
                 "status, error, warning, processing_started_at, "
                 "created_at, "
                 "(select count(*) from chunks c "
-                "where c.document_id = documents.id) as chunk_count",
+                "where c.document_id = documents.id) as chunk_count, "
+                + self._EMBEDDING_COUNTS_SQL.format(doc="documents.id"),
                 (status, error, warning, status, document_id,
                  expected_status),
             )
@@ -319,6 +328,19 @@ class PostgresRepository:
                  for chunk_id, vector in pairs],
             )
 
+    # Searchable = child chunks, plus parents with no children
+    # (the same definition ingestion embeds).
+    _EMBEDDING_COUNTS_SQL = (
+        "(select count(*) from chunks c where c.document_id = {doc} "
+        "and (c.parent_id is not null or not exists "
+        "(select 1 from chunks ch where ch.parent_id = c.id))) "
+        "as searchable_chunks, "
+        "(select count(*) from chunks c where c.document_id = {doc} "
+        "and c.embedding is not null "
+        "and (c.parent_id is not null or not exists "
+        "(select 1 from chunks ch where ch.parent_id = c.id))) "
+        "as embedded_chunks")
+
     @staticmethod
     def _document_row(row: dict) -> dict:
         doc = dict(row)
@@ -328,6 +350,8 @@ class PostgresRepository:
         doc.setdefault("error", None)
         doc.setdefault("warning", None)
         doc.setdefault("processing_started_at", None)
+        doc.setdefault("searchable_chunks", 0)
+        doc.setdefault("embedded_chunks", 0)
         for key in ("created_at", "processing_started_at"):
             value = doc.get(key)
             if value is not None and not isinstance(value, str):
@@ -363,7 +387,8 @@ class PostgresRepository:
                "status, d.error, d.warning, "
                "d.processing_started_at, d.created_at, "
                "(select count(*) from chunks c "
-               "where c.document_id = d.id) as chunk_count "
+               "where c.document_id = d.id) as chunk_count, "
+               + self._EMBEDDING_COUNTS_SQL.format(doc="d.id") + " "
                "from documents d "
                "join workspaces w on w.id = d.workspace_id "
                f"where {predicate}")

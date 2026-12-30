@@ -319,7 +319,7 @@ def test_gemini_embedder_uses_quota_safe_batches(
     assert _list_documents(ws["id"])[0]["status"] == "ready"
 
 
-def test_mid_loop_runtime_error_clears_partial_embeddings(
+def test_mid_loop_runtime_error_preserves_partial_embeddings(
         async_env, monkeypatch):
     captured, _ = async_env
     ws = _workspace("Async Partial")
@@ -337,11 +337,18 @@ def test_mid_loop_runtime_error_clears_partial_embeddings(
 
     listed = _list_documents(ws["id"])
     assert listed[0]["status"] == "ready"
+    assert "incomplete" in listed[0]["warning"]
     assert "keyword fallback" in listed[0]["warning"]
-    # Never half-embedded: the first batch's vectors were cleared.
+    # First batch's vectors survive; counts tell the truth and a
+    # later retry only needs the missing remainder.
     stored = get_repository().get_document_chunks(body["id"])
-    assert all(c["embedding"] is None for c in stored)
-    assert _ask(ws["id"])["citations"]  # keyword retrieval works
+    kept = [c for c in stored if c.get("parent_id")
+            and c["embedding"]]
+    assert kept
+    assert listed[0]["embedded_chunks"] == len(kept)
+    assert listed[0]["embedded_chunks"] < \
+        listed[0]["searchable_chunks"]
+    assert _ask(ws["id"])["citations"]  # retrieval still works
 
 
 def test_late_job_does_not_resurrect_stale_failed_document(async_env):
@@ -475,12 +482,12 @@ def test_retry_of_stale_failed_document_gets_fresh_window(
     assert _list_documents(ws["id"])[0]["status"] == "ready"
 
 
-def test_runtime_error_clears_prior_run_partial_embeddings(
+def test_runtime_error_preserves_prior_partial_embeddings(
         async_env, monkeypatch):
     # A crashed earlier run persisted embeddings for some chunks;
-    # this attempt fails on its first batch, so clearing only
-    # ids embedded in THIS attempt would leave the document
-    # half-embedded under a ready/keyword-fallback status.
+    # this attempt fails on its first batch. Good vectors are
+    # preserved (destroying them makes search worse) and the
+    # warning says exactly how incomplete embeddings are.
     captured, _ = async_env
     ws = _workspace("Async Prior Partial")
     body = _upload(ws["id"], "large.txt", LARGE_TEXT).json()
@@ -499,6 +506,76 @@ def test_runtime_error_clears_prior_run_partial_embeddings(
 
     listed = _list_documents(ws["id"])
     assert listed[0]["status"] == "ready"
-    assert "keyword fallback" in listed[0]["warning"]
+    assert "incomplete" in listed[0]["warning"]
+    assert f"10 of {len(searchable)}" in listed[0]["warning"]
+    assert listed[0]["embedded_chunks"] == 10
+    assert listed[0]["searchable_chunks"] == len(searchable)
     stored = repo.get_document_chunks(body["id"])
-    assert all(c["embedding"] is None for c in stored)
+    kept = [c for c in stored if c.get("parent_id")
+            and c["embedding"]]
+    assert len(kept) == 10
+
+
+def test_retry_partial_embeds_only_missing_chunks(
+        async_env, monkeypatch):
+    captured, embed_calls = async_env
+    ws = _workspace("Retry Partial")
+    body = _upload(ws["id"], "large.txt", LARGE_TEXT).json()
+    _run_captured(captured)  # fully embedded
+    repo = get_repository()
+    stored = repo.get_document_chunks(body["id"])
+    searchable = [c for c in stored if c.get("parent_id")]
+    # Simulate a partial document with the old-format warning.
+    repo.set_chunk_embeddings(
+        [(c["id"], None) for c in searchable[:5]])
+    repo.documents[body["id"]]["warning"] = (
+        "Embeddings could not be created for this document, so "
+        "search will use keyword fallback instead of vector "
+        "search.")
+    embed_calls.clear()
+    r = client.post(f"/api/documents/{body['id']}/retry-embeddings")
+    assert r.status_code == 200
+    _run_captured(captured)
+    # Quota spent only on the 5 missing chunks.
+    assert sum(len(c) for c in embed_calls) == 5
+    listed = _list_documents(ws["id"])
+    assert listed[0]["status"] == "ready"
+    assert not listed[0]["warning"]
+    assert listed[0]["embedded_chunks"] == \
+        listed[0]["searchable_chunks"] == len(searchable)
+
+
+def test_retry_fully_embedded_stale_warning_self_heals(async_env):
+    # Live bug 30 Dec: fully embedded document kept the
+    # old-format keyword-fallback warning (the strip regex only
+    # knew the labelled format) and retry 409'd forever.
+    captured, _ = async_env
+    ws = _workspace("Retry Stale Warning")
+    body = _upload(ws["id"], "large.txt", LARGE_TEXT).json()
+    _run_captured(captured)
+    repo = get_repository()
+    repo.documents[body["id"]]["warning"] = (
+        "Embeddings could not be created for this document, so "
+        "search will use keyword fallback instead of vector "
+        "search.")
+    # Other owner still cannot touch it.
+    app.dependency_overrides[current_user_id] = lambda: OTHER_USER_ID
+    try:
+        r = client.post(
+            f"/api/documents/{body['id']}/retry-embeddings")
+        assert r.status_code == 404
+    finally:
+        app.dependency_overrides[current_user_id] = \
+            lambda: TEST_USER_ID
+    r = client.post(f"/api/documents/{body['id']}/retry-embeddings")
+    assert r.status_code == 200
+    assert r.json()["status"] == "ready"
+    assert not r.json()["warning"]
+    assert captured == []  # healed without re-embedding
+    listed = _list_documents(ws["id"])
+    assert not listed[0]["warning"]
+    assert listed[0]["embedded_chunks"] == \
+        listed[0]["searchable_chunks"] > 0
+    # Now truly fully embedded with no warning: clean 409.
+    r = client.post(f"/api/documents/{body['id']}/retry-embeddings")
+    assert r.status_code == 409

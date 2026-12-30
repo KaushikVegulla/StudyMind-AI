@@ -14,6 +14,9 @@ Data shapes are plain dicts, matching the API responses:
               before async ingestion are "ready"),
               "error" (readable failure message | None),
               "warning" (readable non-fatal warning | None),
+              "searchable_chunks" / "embedded_chunks" (ints — how
+              many searchable chunks exist / carry an embedding, so
+              status+warning can be checked against reality),
               "created_at" (ISO timestamp | None)}
 - chunk:     {"id", "document_id", "workspace_id", "filename",
               "page", "index", "text", "section",
