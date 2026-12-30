@@ -1,6 +1,5 @@
 from __future__ import annotations
 
-import hashlib
 import json
 import logging
 import os
@@ -11,10 +10,11 @@ from dotenv import load_dotenv
 from fastapi import Depends, FastAPI, Request
 from fastapi.middleware.cors import CORSMiddleware
 from fastapi.responses import JSONResponse
+from starlette.concurrency import run_in_threadpool
 
 from .repositories import get_repository
 from .routers import analytics, chat, documents, export, generate, workspaces
-from .services.auth import current_user_id
+from .services.auth import current_user_id, verify_access_token
 from .services.rate_limit import RateLimiter
 
 load_dotenv()
@@ -164,11 +164,17 @@ async def unhandled_exception_handler(request: Request,
 # (embedding quota + extraction CPU) and audio export (TTS quota,
 # re-synthesised per download). Each endpoint group has its own
 # bucket per identity, so a burst of uploads cannot starve chat.
-# Identity is the signed-in user's token hash when an Authorization
-# header is present (per-user limiting; the raw token is never
-# stored), else the client IP — behind Render's proxy that is the
-# real client only with uvicorn --proxy-headers (render.yaml),
-# whose trust boundary docs/SECURITY.md records. Limits are
+# Identity is the verified signed-in user's id (JWT ``sub`` via
+# the cached-JWKS verifier) when a valid Bearer token is present,
+# so token refresh keeps the same bucket and a forged/rotating
+# Authorization header cannot mint fresh buckets; missing or
+# invalid tokens fall back to the client IP. Behind Render's
+# proxy that IP comes from uvicorn --proxy-headers (render.yaml)
+# with forwarded-allow-ips='*', which trusts the leftmost
+# X-Forwarded-For entry — client-supplied entries survive proxy
+# appending, so the anonymous IP bucket is spoofable by header
+# rotation and the verified-user bucket is the primary defence
+# (docs/SECURITY.md). Limits are
 # env-tunable: RATE_LIMIT_PER_MINUTE (default 60) for every group,
 # with RATE_LIMIT_UPLOAD_PER_MINUTE / RATE_LIMIT_AUDIO_PER_MINUTE
 # overrides; 0 disables a group.
@@ -220,9 +226,14 @@ def _rate_limit_group(method: str, path: str) -> str | None:
 
 def _rate_limit_identity(scope) -> str:
     for name, value in scope.get("headers") or []:
-        if name.lower() == b"authorization" and value:
-            digest = hashlib.sha256(value).hexdigest()[:16]
-            return f"user:{digest}"
+        if name.lower() != b"authorization" or not value:
+            continue
+        scheme, _, token = value.decode("latin-1").partition(" ")
+        if scheme.lower() == "bearer" and token.strip():
+            user_id = verify_access_token(token.strip())
+            if user_id:
+                return f"user:{user_id}"
+        break
     client = scope.get("client")
     return f"ip:{client[0]}" if client else "ip:unknown"
 
@@ -251,7 +262,8 @@ class RateLimitMiddleware:
             return
         # Group in the key too: buckets stay separate even if
         # groups ever share one limiter instance.
-        key = f"{group}:{_rate_limit_identity(scope)}"
+        identity = await run_in_threadpool(_rate_limit_identity, scope)
+        key = f"{group}:{identity}"
         if limiter.allow(key):
             await self.app(scope, receive, send)
             return

@@ -5,14 +5,17 @@ services:
     plan: free
     rootDir: backend
     buildCommand: pip install -r requirements.txt
-    # --proxy-headers: Render terminates TLS at its edge and forwards
-    # the real client IP in X-Forwarded-For; without this every
-    # request looks like it comes from the proxy and per-IP rate
-    # limiting collapses into one bucket for all users. Trust
-    # boundary: only Render's edge can reach this instance, so
-    # forwarded headers cannot be spoofed by clients directly
-    # (docs/SECURITY.md). Do not copy these flags to a deployment
-    # where clients can reach uvicorn directly.
+    # --proxy-headers: Render terminates TLS at its edge and appends
+    # to X-Forwarded-For; without this every request looks like it
+    # comes from the proxy and per-IP rate limiting collapses into
+    # one bucket for all users. Honest limit: forwarded-allow-ips='*'
+    # trusts every hop, so uvicorn takes the leftmost X-Forwarded-For
+    # entry, which a client can supply itself (proxies append, they
+    # do not replace) — the anonymous IP bucket is rotatable, and
+    # the verified-user rate-limit bucket is the primary defence
+    # (docs/SECURITY.md). Render publishes no stable proxy range to
+    # pin this to. Do not copy these flags to a deployment where
+    # clients can reach uvicorn directly.
     startCommand: uvicorn app.main:app --host 0.0.0.0 --port $PORT --proxy-headers --forwarded-allow-ips='*'
     healthCheckPath: /health
     envVars:

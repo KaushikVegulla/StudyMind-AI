@@ -354,16 +354,31 @@ def test_rate_limit_upload_audio_retry_groups():
     assert limited.post("/api/chat/ask").status_code == 200
 
 
-def test_rate_limit_per_user_identity():
+def test_rate_limit_per_user_identity(monkeypatch):
+    # Identity is the verified JWT sub, not the raw token: a
+    # refreshed token for the same user keeps the same bucket,
+    # and unverifiable headers fall back to the IP bucket instead
+    # of minting a fresh bucket per forged token.
+    import app.main as main_module
+
+    subs = {"token-a1": "user-a", "token-a2": "user-a",
+            "token-b": "user-b"}
+    monkeypatch.setattr(main_module, "verify_access_token",
+                        lambda token: subs.get(token))
     limited = _limited_app(1)
-    a = {"Authorization": "Bearer token-a"}
+    a1 = {"Authorization": "Bearer token-a1"}
+    a2 = {"Authorization": "Bearer token-a2"}  # refreshed token
     b = {"Authorization": "Bearer token-b"}
-    assert limited.post("/api/chat/ask", headers=a).status_code == 200
-    assert limited.post("/api/chat/ask", headers=a).status_code == 429
-    # A different signed-in user has their own bucket.
+    assert limited.post("/api/chat/ask", headers=a1).status_code == 200
+    assert limited.post("/api/chat/ask", headers=a2).status_code == 429
+    # A different verified user has their own bucket.
     assert limited.post("/api/chat/ask", headers=b).status_code == 200
-    # Anonymous falls back to IP, separate from both.
-    assert limited.post("/api/chat/ask").status_code == 200
+    # Forged/rotating tokens share the anonymous IP bucket.
+    forged1 = {"Authorization": "Bearer forged-1"}
+    forged2 = {"Authorization": "Bearer forged-2"}
+    assert limited.post("/api/chat/ask", headers=forged1).status_code == 200
+    assert limited.post("/api/chat/ask", headers=forged2).status_code == 429
+    assert limited.post("/api/chat/ask").status_code == 429
 
 
 def test_rate_limiter_buckets_bounded():
@@ -375,6 +390,27 @@ def test_rate_limiter_buckets_bounded():
     clock["t"] += 120  # all buckets refill to full (idle)
     assert limiter.allow("new-key")
     assert len(limiter._buckets) <= 3
+
+
+def test_rate_limiter_hard_cap_under_key_rotation_burst():
+    # No bucket is idle (each key spends its only token), so idle
+    # eviction frees nothing: the cap must still hold via LRU
+    # eviction, bounding memory under rotating keys.
+    clock = {"t": 0.0}
+    limiter = RateLimiter(1, now=lambda: clock["t"])
+    limiter.MAX_BUCKETS = 3
+    for i in range(50):
+        assert limiter.allow(f"rotating-{i}")
+        assert len(limiter._buckets) <= 3
+    # Least-recently-used goes first: touching a bucket protects
+    # it while the oldest untouched bucket is evicted.
+    limiter2 = RateLimiter(60, now=lambda: clock["t"])
+    limiter2.MAX_BUCKETS = 3
+    for key in ("a", "b", "c"):
+        assert limiter2.allow(key)
+    assert limiter2.allow("a")  # a is now most-recently used
+    assert limiter2.allow("d")  # evicts b, the LRU bucket
+    assert set(limiter2._buckets) == {"a", "c", "d"}
 
 
 def test_cors_origins_parsing():

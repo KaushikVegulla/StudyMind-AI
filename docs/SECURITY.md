@@ -42,14 +42,24 @@ papering over it.
   endpoint group, `RATE_LIMIT_PER_MINUTE`, default 60, with
   `RATE_LIMIT_UPLOAD_PER_MINUTE` / `RATE_LIMIT_AUDIO_PER_MINUTE`
   overrides), returning `429` with `Retry-After`. Buckets key on
-  the signed-in user's token hash when present, else client IP.
-  This protects the shared free-tier LLM/embedding/TTS quota from
-  a single noisy client. Client IP is only meaningful behind
-  Render's proxy with uvicorn `--proxy-headers
-  --forwarded-allow-ips='*'` (render.yaml): the trust boundary is
-  that only Render's edge can reach the instance, so
-  `X-Forwarded-For` cannot be spoofed by a client directly. Do
-  not reuse those flags where clients can reach uvicorn directly.
+  the **verified** signed-in user's id (JWT `sub`, checked
+  against the cached Supabase JWKS) when a valid Bearer token is
+  present — token refresh keeps the same bucket, and forged or
+  rotating `Authorization` headers fall back to the client-IP
+  bucket instead of minting fresh per-token buckets. This
+  verified-user bucket is the primary defence for the shared
+  free-tier LLM/embedding/TTS quota. The anonymous IP bucket is
+  weaker: behind Render's proxy, uvicorn `--proxy-headers
+  --forwarded-allow-ips='*'` (render.yaml) trusts every hop, so
+  it takes the **leftmost** `X-Forwarded-For` entry as the client
+  IP. Proxies append to that header rather than replacing it, so
+  a client-supplied entry survives and an anonymous caller can
+  rotate it to evade the IP bucket. Render does not publish a
+  stable proxy address range or an overwritten client-IP header
+  this deployment can pin `--forwarded-allow-ips` to, so the IP
+  bucket is a noisy-neighbour brake, not a security boundary;
+  signed-in quota protection does not depend on it. Do not reuse
+  those flags where clients can reach uvicorn directly.
 - **Secrets only from the environment**: `GEMINI_API_KEY`,
   `GROQ_API_KEY` and `DATABASE_URL` are read from env vars, never
   logged, never returned in responses, and never committed (see

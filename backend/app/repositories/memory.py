@@ -357,6 +357,7 @@ class MemoryRepository:
                            owner_id: str | None = None) -> int:
         return len(self.list_chunks(workspace_id, owner_id=owner_id))
 
+    @_locked
     def get_chunks_by_ids(self, chunk_ids: list[str],
                           owner_id: str | None = None) -> list[dict]:
         """Batch fetch by id (parent-context expansion), same
@@ -510,6 +511,7 @@ class MemoryRepository:
         self.generated.pop(key, None)
         self.generated[key] = dict(payload)
 
+    @_locked
     def invalidate_generated(self, workspace_id: str,
                              document_id: str | None = None,
                              owner_id: str | None = None) -> int:
