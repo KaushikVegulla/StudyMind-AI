@@ -26,7 +26,9 @@ linked to each parent chunk (see chunking.py). When enabled
 child chunks — plus any chunk that has no children, so older or
 flag-off corpora still work. A matched child contributes its parent's
 full text to the prompt as ``context_text``; the citation still names
-the child's document, page and section.
+the child's document, page and section. The fused pool is deduped
+by ``parent_id`` before the ``top_k`` cutoff, so no two citations
+point at the same parent passage.
 
 HyDE (hypothetical document embeddings) is opt-in per request and
 off by default: when on, an LLM writes a short hypothetical answer,
@@ -173,6 +175,30 @@ def _rrf_fuse(pools: list[list[dict]]) -> list[dict]:
     return ordered
 
 
+def dedupe_by_parent(chunks: list[dict]) -> list[dict]:
+    """Keep only the best-ranked chunk per parent, preserving order.
+
+    Input must already be ranked best-first (RRF order). Children of
+    one parent all expand to the same parent ``context_text`` and
+    cite the same page/section, so letting several into ``top_k``
+    wastes citation slots on duplicates (a DOCX is all page 1, so
+    document+page cannot tell them apart). Childless chunks key on
+    their own id. Runs BEFORE the top_k cutoff (rerank), so slots
+    freed by duplicates go to the next distinct parents instead of
+    shrinking the result."""
+    seen: set[str] = set()
+    kept: list[dict] = []
+    for chunk in chunks:
+        key = str(chunk.get("parent_id") or chunk.get("id") or
+                  f"{chunk.get('document_id')}:{chunk.get('page')}:"
+                  f"{chunk.get('index')}")
+        if key in seen:
+            continue
+        seen.add(key)
+        kept.append(chunk)
+    return kept
+
+
 def _hypothetical_answer(question: str,
                          deadline_seconds: float | None = 15.0) -> str | None:
     """HyDE: ask the LLM for a short hypothetical answer to embed.
@@ -251,6 +277,10 @@ def retrieve(question: str, workspace_id: str | None, repo,
         mode = "keyword"
 
     fused = _rrf_fuse([p for p in (vector_hits, keyword_hits) if p])
+    # One slot per parent: dedupe before the top_k cutoff so
+    # duplicate children cannot crowd distinct parents out of the
+    # citations (Wave 0 citation quality).
+    fused = dedupe_by_parent(fused)
     reranked, rerank_mode = rerank.rerank(question, fused, top_k=top_k)
     if rerank_mode == "flashrank":
         mode = f"{mode}+rerank"

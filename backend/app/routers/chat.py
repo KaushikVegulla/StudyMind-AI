@@ -69,7 +69,11 @@ def ask(body: AskIn, user_id: str | None = Depends(current_user_id)):
         return {"answer": answer, "citations": citations, "mode": "llm",
                 "retrieval": retrieval_mode, "style": body.style,
                 "hyde": body.hyde}
-    extractive = "From your notes: " + " ".join(c["text"] for c in chunks[:2])
+    # Parent context, not the small child snippet: the fallback is
+    # the answer the student reads, so it gets the same full
+    # passage the LLM prompt would have seen (Wave 0).
+    extractive = "From your notes: " + " ".join(
+        c.get("context_text") or c["text"] for c in chunks[:2])
     return {"answer": extractive, "citations": citations,
             "mode": "extractive_scaffold", "retrieval": retrieval_mode,
             "style": body.style, "hyde": body.hyde}
