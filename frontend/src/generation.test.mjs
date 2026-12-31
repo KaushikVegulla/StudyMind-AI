@@ -27,6 +27,13 @@ test("flashcards filter malformed cards and accept alt keys", () => {
   ], mode: "llm" });
   assert.equal(r.cards.length, 2);
   assert.equal(r.cards[1].front, "Q2");
+  const fresh = normalizeFlashcards({ flashcards: [{ front: "Q", back: "A" }], cached: false });
+  assert.equal(fresh.cached, false);
+  assert.match(fresh.note, /New deck saved/);
+  const reused = normalizeFlashcards({ flashcards: [{ front: "Q", back: "A" }], cached: true });
+  assert.equal(reused.cached, true);
+  assert.match(reused.note, /Saved deck reused/);
+  assert.match(reused.note, /stored total is unchanged/);
   assert.equal(normalizeFlashcards({ flashcards: [] }).empty, true);
   assert.equal(normalizeFlashcards({ error: "boom" }).error, "boom");
 });

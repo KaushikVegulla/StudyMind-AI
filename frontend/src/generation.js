@@ -53,7 +53,16 @@ export function normalizeFlashcards(r) {
       back: asText(c?.back) || asText(c?.answer),
     }))
     .filter((c) => c.front && c.back);
-  return { kind: "flashcards", cards, note: modeNote(r?.mode), empty: cards.length === 0 };
+  // cached=true: the backend reused the saved deck for this
+  // count instead of generating (and storing) new cards, so the
+  // stored total does not grow. Say so; never imply new cards.
+  const cached = r?.cached === true;
+  const cacheNote = cards.length === 0 ? ""
+    : cached
+      ? "Saved deck reused — these cards were already stored, so your stored total is unchanged."
+      : "New deck saved to this subject.";
+  const note = [modeNote(r?.mode), cacheNote].filter(Boolean).join(" ");
+  return { kind: "flashcards", cards, cached, note, empty: cards.length === 0 };
 }
 
 export function normalizeQuiz(r) {

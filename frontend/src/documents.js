@@ -119,7 +119,9 @@ export function docStatusLine(doc) {
     const reason = doc.error || "processing did not finish";
     return `Failed — ${reason} · Delete it and re-upload to try again`;
   }
-  let line = size;
+  // Explicit Ready label: chunk counts alone never said whether
+  // the document is actually searchable yet.
+  let line = size ? `Ready · ${size}` : "Ready";
   if (doc.pages_needing_ocr) {
     const ocr = `${countLabel(doc.pages_needing_ocr, "page")} awaiting OCR`;
     line = line ? `${line} · ${ocr}` : ocr;

@@ -180,7 +180,7 @@ export default function ProgressPanel({
     { label: "Day streak", value: data.streak_days ?? 0 },
     { label: "Documents", value: data.totals?.documents ?? 0 },
     { label: "Chunks", value: data.totals?.chunks ?? 0 },
-    { label: "Flashcards", value: data.flashcards?.total ?? 0 },
+    { label: "Stored flashcards", value: data.flashcards?.total ?? 0 },
   ];
 
   return (
@@ -210,6 +210,11 @@ export default function ProgressPanel({
           {week.map((d) => <span key={d.date}>{weekdayLetter(d.date)}</span>)}
         </div>
       </div>
+      <p className="mode">
+        Stored flashcards is the total saved for this subject.
+        Generating the same count again reuses the saved deck, so
+        the total does not grow until a new deck is generated.
+      </p>
       {data.activity && (
         <p className="mode">
           Latest-review activity, last 7 days shown of the last 14 ({data.activity.timezone}). {data.activity.basis}
