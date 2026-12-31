@@ -29,9 +29,8 @@ export default function ChatPanel({
   const [cardCount, setCardCount] = useState(5);
   const inputRef = useRef(null);
 
-  async function submit(e) {
-    e.preventDefault();
-    const asked = question.trim();
+  async function submitQuestion(text) {
+    const asked = text.trim();
     if (!asked || busy) return;
     setBusy(true);
     setNote("");
@@ -52,9 +51,15 @@ export default function ChatPanel({
     }
   }
 
+  function submit(e) {
+    e.preventDefault();
+    submitQuestion(question);
+  }
+
+  // Suggestion chips send immediately — filling the box without
+  // sending read as a broken button in live checks.
   function usePrompt(text) {
-    setQuestion(text);
-    inputRef.current?.focus();
+    if (!busy) submitQuestion(text);
   }
 
   // Follow-up action under an answer: generate a flashcard deck
@@ -65,8 +70,11 @@ export default function ChatPanel({
     setMakingCards(true);
     setNote("Generating flashcards…");
     try {
-      await generate("flashcards", workspaceId, cardCount);
-      setNote("Flashcards saved — find them under Material → Review due.");
+      const r = await generate("flashcards", workspaceId, cardCount);
+      const n = Array.isArray(r?.flashcards) ? r.flashcards.length : 0;
+      setNote(r?.cached
+        ? `Saved deck reused (${n} cards already stored) — your stored total is unchanged. Review under Material → Review due.`
+        : `${n} new flashcards saved — find them under Material → Review due.`);
       onDataChanged?.();
     } catch (err) {
       setNote(readableErrorMessage(err, "Could not generate flashcards"));
@@ -88,7 +96,8 @@ export default function ChatPanel({
           </p>
           <div className="prompt-row">
             {prompts.map((p) => (
-              <button key={p} type="button" className="prompt" onClick={() => usePrompt(p)}>
+              <button key={p} type="button" className="prompt" disabled={busy}
+                aria-label={`Ask: ${p}`} onClick={() => usePrompt(p)}>
                 {p}
               </button>
             ))}

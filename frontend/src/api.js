@@ -91,8 +91,11 @@ async function apiFetch(path, {
   }
 }
 
-export function getWorkspaces() {
-  return apiFetch("/api/workspaces", { fallback: "Could not load your subjects" });
+export function getWorkspaces({ timeoutMs } = {}) {
+  return apiFetch("/api/workspaces", {
+    fallback: "Could not load your subjects",
+    ...(timeoutMs ? { timeoutMs } : {}),
+  });
 }
 
 // Create a subject owned by the signed-in user. The backend

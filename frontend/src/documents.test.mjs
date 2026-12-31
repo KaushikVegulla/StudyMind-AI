@@ -105,11 +105,12 @@ test("docStatusLine renders each status for the material list", () => {
   assert.equal(docStatusLine(processing), "Processing… · 40 pages · 120 chunks");
   assert.equal(docStatusLine(failed),
     "Failed — OCR timed out · Delete it and re-upload to try again");
-  assert.equal(docStatusLine(ready), "2 pages · 3 chunks");
+  assert.equal(docStatusLine(ready), "Ready · 2 pages · 3 chunks");
   assert.equal(docStatusLine({ filename: "old.txt", pages: 1, chunk_count: 1 }),
-    "1 page · 1 chunk");
+    "Ready · 1 page · 1 chunk");
+  assert.equal(docStatusLine({ filename: "new.txt" }), "Ready");
   assert.equal(docStatusLine({ ...ready, pages_needing_ocr: 1, warning: "low contrast" }),
-    "2 pages · 3 chunks · 1 page awaiting OCR · low contrast");
+    "Ready · 2 pages · 3 chunks · 1 page awaiting OCR · low contrast");
 });
 
 test("canRetryEmbeddings only for failed or keyword-fallback docs", () => {

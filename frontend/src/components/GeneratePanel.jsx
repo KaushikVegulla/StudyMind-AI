@@ -348,10 +348,11 @@ export default function GeneratePanel({
     try {
       const r = await generate(kind, forWorkspace, count, { force });
       if (workspaceRef.current !== forWorkspace) return;
-      setGen(normalizeGeneration(kind, r));
+      const normalized = normalizeGeneration(kind, r);
+      setGen(normalized);
       setGenKey((k) => nextGenerationKey(k));
       setMindMap(null); setAudio(null); setDue(null);
-      setMsg("");
+      setMsg(kind === "flashcards" && normalized.note ? normalized.note : "");
       if (kind === "flashcards") onDataChanged?.();
     } catch (e) {
       if (workspaceRef.current !== forWorkspace) return;

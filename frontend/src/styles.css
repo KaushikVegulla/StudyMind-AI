@@ -583,3 +583,20 @@ input::placeholder { color: var(--muted); opacity: 1; }
 .gen-heading { margin: 0.8em 0 0.3em; }
 .gen-list { margin: 0.4em 0 0.8em; padding-left: 1.4em; }
 .gen-explanation { margin-top: 0.25em; }
+
+/* Cold-start shell skeleton (Wave 0.5): useful first paint
+   while the backend wakes; decorative only, aria-hidden. */
+.shell-skeleton { display: flex; flex-wrap: wrap; gap: 10px; margin-top: 20px; }
+.shell-skeleton .sk {
+  display: block; border-radius: 999px; background: var(--surface2);
+  animation: sk-pulse 1.6s ease-in-out infinite;
+}
+.shell-skeleton .sk-chip { width: 120px; height: 36px; }
+.shell-skeleton .sk-line { width: 100%; height: 14px; border-radius: 7px; }
+.shell-skeleton .sk-line.short { width: 60%; }
+.shell-skeleton .sk-card { width: 100%; height: 110px; border-radius: 14px; }
+@keyframes sk-pulse { 50% { opacity: .45; } }
+@media (prefers-reduced-motion: reduce) {
+  .shell-skeleton .sk { animation: none; }
+}
+.mat-meta span.doc-status-ready { color: var(--accent); font-weight: 600; }

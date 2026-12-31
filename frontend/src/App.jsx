@@ -6,6 +6,7 @@ import AccountControl from "./components/AccountControl";
 import TutorialProvider, { TutorialReplayButton } from "./tutorial/TutorialProvider";
 import { createWorkspace, deleteWorkspace, getAnalytics, getWorkspaces, readableErrorMessage, updateWorkspace } from "./api";
 import { AUTH_CONFIGURED, getSession, onSessionChange } from "./auth";
+import { coldStartAttemptTimeoutMs, coldStartDelayMs, shouldAutoRetry } from "./coldStart";
 
 // Subjects come only from the API, scoped to the signed-in user.
 // There are no built-in subjects: before the API returns (and for
@@ -238,6 +239,10 @@ function AppContent() {
   // settles: until then no subject is shown at all.
   const [wsLoaded, setWsLoaded] = useState(false);
   const [wsError, setWsError] = useState("");
+  // Cold-start auto-retry count for the current load; >0 means
+  // the backend is (probably) still waking and the shell says so.
+  const [wsRetry, setWsRetry] = useState(0);
+  const [wsSlow, setWsSlow] = useState(false);
   const [addOpen, setAddOpen] = useState(false);
   const [manageOpen, setManageOpen] = useState(false);
 
@@ -270,6 +275,7 @@ function AppContent() {
     setOverview(null);
     setWsLoaded(false);
     setWsError("");
+    setWsRetry(0);
     setAddOpen(false);
     setManageOpen(false);
     setSessionTick((t) => t + 1);
@@ -288,23 +294,49 @@ function AppContent() {
       return undefined;
     }
     let cancelled = false;
-    getWorkspaces()
-      .then((ws) => {
-        if (cancelled) return;
-        const list = Array.isArray(ws) ? ws : [];
-        setWorkspaces(list);
-        setActive(list.length ? list[0].id : null);
-        setWsError("");
+    let timer = null;
+    setWsSlow(false);
+    const slowTimer = setTimeout(() => { if (!cancelled) setWsSlow(true); }, 5_000);
+    // Cold start: a transient failure (no response, or the
+    // proxy reporting the backend still waking) retries on its
+    // own with backoff — the shell stays up saying so, and no
+    // manual Try again is needed. Only a final failure (auth,
+    // validation, or the schedule exhausted) shows the error.
+    const startedAt = Date.now();
+    const attempt = (n) => {
+      const timeoutMs = coldStartAttemptTimeoutMs(Date.now() - startedAt);
+      if (timeoutMs === null) {
+        setWsError("Could not load your subjects — the server took too long to wake.");
         setWsLoaded(true);
-      })
-      .catch((err) => {
-        if (cancelled) return;
-        setWorkspaces([]);
-        setActive(null);
-        setWsError(readableErrorMessage(err, "Could not load your subjects"));
-        setWsLoaded(true);
-      });
-    return () => { cancelled = true; };
+        return;
+      }
+      getWorkspaces({ timeoutMs })
+        .then((ws) => {
+          if (cancelled) return;
+          const list = Array.isArray(ws) ? ws : [];
+          setWorkspaces(list);
+          setActive(list.length ? list[0].id : null);
+          setWsError("");
+          setWsRetry(0);
+          setWsLoaded(true);
+        })
+        .catch((err) => {
+          if (cancelled) return;
+          if (shouldAutoRetry(err, n + 1, Date.now() - startedAt)) {
+            setWsRetry(n + 1);
+            timer = setTimeout(() => { if (!cancelled) attempt(n + 1); },
+              coldStartDelayMs(n + 1));
+            return;
+          }
+          setWorkspaces([]);
+          setActive(null);
+          setWsRetry(0);
+          setWsError(readableErrorMessage(err, "Could not load your subjects"));
+          setWsLoaded(true);
+        });
+    };
+    attempt(0);
+    return () => { cancelled = true; if (timer) clearTimeout(timer); clearTimeout(slowTimer); };
   }, [sessionTick]);
 
   useEffect(() => {
@@ -464,7 +496,26 @@ function AppContent() {
                   onClick={() => setAccountOpen(false)}
                 />
                 <div className="account-popover" role="dialog" aria-label="Account">
-                  <AccountControl />
+                  {session ? (
+                    <AccountControl />
+                  ) : (
+                    <>
+                      <p className="hint">
+                        Sign in with the form on this page — one
+                        form, no duplicates.
+                      </p>
+                      <button
+                        type="button"
+                        onClick={() => {
+                          setAccountOpen(false);
+                          document.querySelector(
+                            ".empty-state input")?.focus();
+                        }}
+                      >
+                        Go to sign-in
+                      </button>
+                    </>
+                  )}
                   {session && (
                     <TutorialReplayButton disabled={Boolean(wsError) || !wsLoaded} onStart={() => setAccountOpen(false)} />
                   )}
@@ -482,8 +533,20 @@ function AppContent() {
 
         {!wsLoaded ? (
           <div className="panes">
-            <div className="pane-inner empty-state">
-              <p className="mode">Loading your subjects…</p>
+            <div className="pane-inner empty-state" aria-busy="true">
+              <h2>{wsRetry > 0 || wsSlow ? "Waking StudyMind…" : "Loading your subjects…"}</h2>
+              <p className="mode" role="status">
+                {wsRetry > 0 || wsSlow
+                  ? "The server may be waking up — retrying automatically for up to about 90 seconds. No need to tap anything."
+                  : "Fetching your subjects from the server."}
+              </p>
+              <div className="shell-skeleton" aria-hidden="true">
+                <span className="sk sk-chip" />
+                <span className="sk sk-chip" />
+                <span className="sk sk-line" />
+                <span className="sk sk-line short" />
+                <span className="sk sk-card" />
+              </div>
             </div>
           </div>
         ) : wsError ? (
@@ -500,6 +563,7 @@ function AppContent() {
                 onClick={() => {
                   setWsLoaded(false);
                   setWsError("");
+                  setWsRetry(0);
                   setSessionTick((t) => t + 1);
                 }}
               >
