@@ -6,7 +6,7 @@ import AccountControl from "./components/AccountControl";
 import TutorialProvider, { TutorialReplayButton } from "./tutorial/TutorialProvider";
 import { createWorkspace, deleteWorkspace, getAnalytics, getWorkspaces, readableErrorMessage, updateWorkspace } from "./api";
 import { AUTH_CONFIGURED, getSession, onSessionChange } from "./auth";
-import { coldStartDelayMs, shouldAutoRetry } from "./coldStart";
+import { coldStartAttemptTimeoutMs, coldStartDelayMs, shouldAutoRetry } from "./coldStart";
 
 // Subjects come only from the API, scoped to the signed-in user.
 // There are no built-in subjects: before the API returns (and for
@@ -302,8 +302,15 @@ function AppContent() {
     // own with backoff — the shell stays up saying so, and no
     // manual Try again is needed. Only a final failure (auth,
     // validation, or the schedule exhausted) shows the error.
+    const startedAt = Date.now();
     const attempt = (n) => {
-      getWorkspaces()
+      const timeoutMs = coldStartAttemptTimeoutMs(Date.now() - startedAt);
+      if (timeoutMs === null) {
+        setWsError("Could not load your subjects — the server took too long to wake.");
+        setWsLoaded(true);
+        return;
+      }
+      getWorkspaces({ timeoutMs })
         .then((ws) => {
           if (cancelled) return;
           const list = Array.isArray(ws) ? ws : [];
@@ -315,7 +322,7 @@ function AppContent() {
         })
         .catch((err) => {
           if (cancelled) return;
-          if (shouldAutoRetry(err, n + 1)) {
+          if (shouldAutoRetry(err, n + 1, Date.now() - startedAt)) {
             setWsRetry(n + 1);
             timer = setTimeout(() => { if (!cancelled) attempt(n + 1); },
               coldStartDelayMs(n + 1));
@@ -530,7 +537,7 @@ function AppContent() {
               <h2>{wsRetry > 0 || wsSlow ? "Waking StudyMind…" : "Loading your subjects…"}</h2>
               <p className="mode" role="status">
                 {wsRetry > 0 || wsSlow
-                  ? "The server may be waking up — the first load can take about a minute. Retrying automatically, no need to tap anything."
+                  ? "The server may be waking up — retrying automatically for up to about 90 seconds. No need to tap anything."
                   : "Fetching your subjects from the server."}
               </p>
               <div className="shell-skeleton" aria-hidden="true">

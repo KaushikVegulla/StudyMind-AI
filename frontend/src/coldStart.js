@@ -3,7 +3,19 @@
 // failure there must retry on its own instead of stranding the
 // user on a manual Try again. Auth/validation errors are final.
 
-export const COLD_START_DELAYS_MS = [2_000, 4_000, 8_000, 15_000, 30_000];
+export const COLD_START_DELAYS_MS = [2_000, 4_000];
+// Hard wall-clock bound for the whole bootstrap: per-attempt
+// timeouts are capped at 30s and shrink to the remaining budget,
+// so auto-retry can never strand the user for several minutes.
+// After the budget, the error shows with a manual Retry.
+export const COLD_START_BUDGET_MS = 90_000;
+export const COLD_START_ATTEMPT_TIMEOUT_MS = 30_000;
+
+export function coldStartAttemptTimeoutMs(elapsedMs) {
+  const remaining = COLD_START_BUDGET_MS - Math.max(0, elapsedMs || 0);
+  if (remaining <= 0) return null;
+  return Math.min(COLD_START_ATTEMPT_TIMEOUT_MS, remaining);
+}
 
 export function isRetryableLoadError(err) {
   const status = err?.status;
@@ -21,6 +33,10 @@ export function coldStartDelayMs(attempt) {
     ? COLD_START_DELAYS_MS[attempt - 1] : null;
 }
 
-export function shouldAutoRetry(err, attempt) {
-  return isRetryableLoadError(err) && coldStartDelayMs(attempt) !== null;
+export function shouldAutoRetry(err, attempt, elapsedMs = 0) {
+  const delay = coldStartDelayMs(attempt);
+  if (!isRetryableLoadError(err) || delay === null) return false;
+  // Only retry if a meaningful attempt still fits in the budget.
+  return coldStartAttemptTimeoutMs(elapsedMs + delay) !== null
+    && elapsedMs + delay < COLD_START_BUDGET_MS;
 }
